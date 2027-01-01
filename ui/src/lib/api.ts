@@ -4,13 +4,17 @@ import type {
   Customer,
   CutPlanResult,
   DashboardKpis,
+  ExcelImportSummary,
   InventoryItem,
   LowStockAlert,
   Order,
+  ParsedDocument,
+  PdfVaultItem,
   QuickCalcCommand,
   RackUtilization,
   ReleaseInfo,
   Remnant,
+  WorkOrder,
 } from './types';
 
 // Detect native Tauri v2 WebView2 runtime
@@ -24,6 +28,20 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     return invoke<T>(cmd, args);
   }
   throw new Error(`Tauri IPC unavailable for ${cmd}`);
+}
+
+export async function pickOpenFile(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const sel = await open({ multiple: false, filters });
+  return typeof sel === 'string' ? sel : null;
+}
+
+export async function pickSaveFile(defaultPath: string, filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const sel = await save({ defaultPath, filters });
+  return typeof sel === 'string' ? sel : null;
 }
 
 export const api = {
@@ -100,9 +118,24 @@ export const api = {
   exportInventoryXlsx: (dest: string) => call<void>('export_inventory_xlsx_cmd', { dest }),
   exportCutPlanPdf: (plan: CutPlanResult, dest: string) =>
     call<void>('export_cut_plan_pdf_cmd', { plan, dest }),
+  listPdfVault: (query = '', limit = 200) =>
+    call<PdfVaultItem[]>('list_pdf_vault', { query, limit }),
+  savePdfToVault: (filePath: string, doc: ParsedDocument, source: string, addedToCutting: boolean) =>
+    call<number>('save_pdf_to_vault', { filePath, doc, source, addedToCutting }),
   parseExcelFile: (path: string) => call<unknown>('parse_excel_file', { path }),
+  importExcelIntoDb: (path: string) => call<ExcelImportSummary>('import_excel_into_db', { path }),
   parsePdfFile: (path: string, manualMode = false) =>
-    call<unknown>('parse_pdf_file', { path, manualMode }),
+    call<ParsedDocument>('parse_pdf_file', { path, manualMode }),
+  nextWoDocNo: () => call<string>('next_wo_doc_no'),
+  listWorkOrders: (limit = 100) => call<WorkOrder[]>('list_work_orders', { limit }),
+  createDispatchWorkOrder: (args: {
+    orderIds: number[];
+    vehicle: string;
+    driver: string;
+    docNo: string;
+    destPdfPath: string;
+    markDispatched: boolean;
+  }) => call<number>('create_dispatch_work_order', args),
 };
 
 // Realistic fallback sample dataset ONLY used when viewing the Vite UI outside Tauri

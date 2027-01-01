@@ -324,3 +324,83 @@ export interface QuickCalcCommand {
   qty: number;
   sqft_total: number;
 }
+
+export interface ParsedPiece {
+  sr: string;
+  height_mm: number;
+  width_mm: number;
+  qty: number;
+  sqft: number;
+  polish: string;
+  holes: number;
+  cutouts: number;
+  remarks: string;
+}
+
+export interface ParsedGlassSection {
+  glass_name: string;
+  normalized_label: string;
+  thickness_mm: number;
+  polish: string;
+  total_qty: number;
+  total_sqft: number;
+  farma_alert: string;
+  cut_here_default: boolean;
+  cut_here_reason: string;
+  stock_matched_qty: number;
+  pieces: ParsedPiece[];
+}
+
+export interface ParsedDocument {
+  doc_type: string;
+  blocked_reason: string;
+  order_no: string;
+  customer_name: string;
+  order_date: string;
+  firm: string;
+  glass_summary: string;
+  total_qty: number;
+  total_sqft: number;
+  sections: ParsedGlassSection[];
+}
+
+export interface PdfVaultItem {
+  id: number;
+  sha: string;
+  file_path: string;
+  file_name: string;
+  order_no: string;
+  customer_name: string;
+  order_date: string;
+  firm: string;
+  doc_type: string;
+  glass_summary: string;
+  total_qty: number;
+  total_sqft: number;
+  pieces_count: number;
+  has_sizes: boolean;
+  sections_json: string;
+  source: string;
+  added_to_cutting: boolean;
+  created_at: string;
+}
+
+export interface WorkOrder {
+  id: number;
+  doc_no: string;
+  wo_date: string;
+  vehicle: string;
+  driver: string;
+  going_pcs: number;
+  held_pcs: number;
+  pdf_path: string;
+  created_at: string;
+}
+
+export interface ExcelImportSummary {
+  file_name: string;
+  orders_added: number;
+  orders_skipped_dup: number;
+  stock_upserted: number;
+  warnings: string[];
+}

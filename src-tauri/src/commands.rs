@@ -1,15 +1,16 @@
 use glasspulse_core::automation::{parse_barcode, parse_quick_command, scan_watch_folder, BarcodePayload, DetectedWatchFile, QuickCalcCommand};
 use glasspulse_core::billing::{
     compute_quote, export_cut_plan_pdf, export_inventory_xlsx, export_orders_csv, export_orders_xlsx,
-    format_whatsapp_order_summary, QuoteLineInput, QuoteSummary,
+    export_work_order_pdf, format_whatsapp_order_summary, QuoteLineInput, QuoteSummary,
 };
-use glasspulse_core::catalog::{default_glass_catalog, mm_to_inch_sut, BillingRule, GlassCatalogEntry};
+use glasspulse_core::catalog::{canonical_stage, default_glass_catalog, mm_to_inch_sut, BillingRule, GlassCatalogEntry, STAGE_DISPATCHED, STAGE_PENDING_CUTTING};
 use glasspulse_core::config::AppConfig;
 use glasspulse_core::db::{
-    AuditLogEntry, BackupInfo, BreakageLog, Customer, DashboardKpis, GlassPulseDb, GlobalSearchHit,
-    InventoryItem, NewOrderInput, NotificationItem, Order, PartyRateCard, PdfVaultItem, Rack,
-    Remnant, StockMovement,
+    AuditLogEntry, BackupInfo, BreakageLog, Customer, DashboardKpis, ExcelImportSummary, GlassPulseDb,
+    GlobalSearchHit, InventoryItem, NewOrderInput, NotificationItem, Order, PartyRateCard, PdfVaultItem,
+    Rack, Remnant, StockMovement, WorkOrder,
 };
+use glasspulse_core::security::file_sha256;
 use glasspulse_core::integrations::{
     build_mobile_sync_snapshot, is_newer_version, validate_update_zip_bytes, ReleaseInfo,
 };
@@ -547,4 +548,193 @@ pub async fn download_and_verify_update(download_url: String) -> Result<String, 
     let dst = std::env::temp_dir().join("GlassPulse-Update-Verified.zip");
     std::fs::write(&dst, &bytes).map_err(map_err)?;
     Ok(format!("Verified genuine GlassPulse.exe (SHA-256: {}) saved to {}", &sha[..16], dst.display()))
+}
+
+#[tauri::command]
+pub fn save_pdf_to_vault(
+    state: State<'_, AppState>,
+    file_path: String,
+    doc: ParsedDocument,
+    source: String,
+    added_to_cutting: bool,
+) -> Result<i64, String> {
+    let p = PathBuf::from(&file_path);
+    let sha = file_sha256(&p).map_err(map_err)?;
+    let fname = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("order.pdf")
+        .to_string();
+    let pieces_count: i64 = doc.sections.iter().map(|s| s.pieces.len() as i64).sum();
+    let has_sizes = pieces_count > 0;
+    let sections_json = serde_json::to_string(&doc.sections).map_err(map_err)?;
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .upsert_pdf_vault(
+            &sha,
+            &file_path,
+            &fname,
+            &doc.order_no,
+            &doc.customer_name,
+            &doc.order_date,
+            &doc.firm,
+            &doc.doc_type,
+            &doc.glass_summary,
+            doc.total_qty as i64,
+            doc.total_sqft,
+            pieces_count,
+            has_sizes,
+            &sections_json,
+            &source,
+            added_to_cutting,
+        )
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn import_excel_into_db(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ExcelImportSummary, String> {
+    let wb = parse_excel_non_locking(&PathBuf::from(&path)).map_err(map_err)?;
+    let mut db = state.db.lock().map_err(map_err)?;
+    let mut orders_added = 0usize;
+    let mut orders_skipped_dup = 0usize;
+    let mut stock_upserted = 0usize;
+
+    for row in &wb.orders {
+        if db
+            .find_order_duplicate(&row.order_no, &row.customer_name, &row.glass_name)
+            .map_err(map_err)?
+            .is_some()
+        {
+            orders_skipped_dup += 1;
+            continue;
+        }
+        let stage = canonical_stage(&row.status)
+            .unwrap_or(STAGE_PENDING_CUTTING)
+            .to_string();
+        let mm = glasspulse_core::catalog::extract_thickness_mm(&row.glass_name);
+        db.add_order(&NewOrderInput {
+            order_no: row.order_no.clone(),
+            pi_no: String::new(),
+            customer_name: row.customer_name.clone(),
+            glass_name: row.glass_name.clone(),
+            thickness_mm: mm,
+            qty: row.qty,
+            sqft: row.sqft,
+            stage,
+            priority: "NORMAL".into(),
+            polish: if mm > 5.0 { "CEP".into() } else { "RG".into() },
+            source: format!("Excel: {}", wb.file_name),
+            order_date: row.order_date.clone(),
+            farma_alert: String::new(),
+            remarks: row.remarks.clone(),
+            pdf_path: path.clone(),
+            is_recut: false,
+            parent_order_no: String::new(),
+            pieces: Vec::new(),
+        })
+        .map_err(map_err)?;
+        orders_added += 1;
+    }
+
+    for st in &wb.stock {
+        let _ = db
+            .upsert_inventory_item(&InventoryItem {
+                id: 0,
+                brand: st.brand.clone(),
+                category: "Float / Mirror".into(),
+                item_name: st.item_name.clone(),
+                thickness_mm: st.thickness_mm,
+                sheet_size: st.sheet_size.clone(),
+                qty: st.qty,
+                unit: "Sheets".into(),
+                min_qty: 5,
+                rate: st.rate,
+                location: "Main Warehouse".into(),
+                rack_code: String::new(),
+                notes: format!("Imported from {}", wb.file_name),
+                total_sqft: 0.0,
+                updated_at: String::new(),
+            })
+            .map_err(map_err)?;
+        stock_upserted += 1;
+    }
+
+    Ok(ExcelImportSummary {
+        file_name: wb.file_name,
+        orders_added,
+        orders_skipped_dup,
+        stock_upserted,
+        warnings: wb.warnings,
+    })
+}
+
+#[tauri::command]
+pub fn next_wo_doc_no(state: State<'_, AppState>) -> Result<String, String> {
+    let start = state.cfg.lock().map_err(map_err)?.default_wo_doc_no;
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .reserve_wo_doc_no(start)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_work_orders(state: State<'_, AppState>, limit: i64) -> Result<Vec<WorkOrder>, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_work_orders(limit)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_dispatch_work_order(
+    state: State<'_, AppState>,
+    order_ids: Vec<i64>,
+    vehicle: String,
+    driver: String,
+    doc_no: String,
+    dest_pdf_path: String,
+    mark_dispatched: bool,
+) -> Result<i64, String> {
+    let mut db = state.db.lock().map_err(map_err)?;
+    let all_orders = db.list_orders(true, false).map_err(map_err)?;
+    let selected: Vec<Order> = all_orders
+        .into_iter()
+        .filter(|o| order_ids.contains(&o.id))
+        .collect();
+    if selected.is_empty() {
+        return Err("Select at least one order for Work Order".into());
+    }
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    export_work_order_pdf(
+        &doc_no,
+        &today,
+        &vehicle,
+        &driver,
+        &selected,
+        &PathBuf::from(&dest_pdf_path),
+    )
+    .map_err(map_err)?;
+    let going_pcs: i64 = selected.iter().map(|o| o.qty).sum();
+    let wo_id = db
+        .insert_work_order(&doc_no, &vehicle, &driver, going_pcs, 0, &dest_pdf_path)
+        .map_err(map_err)?;
+    if mark_dispatched {
+        db.update_orders_stage(
+            &order_ids,
+            STAGE_DISPATCHED,
+            true,
+            &format!("Dispatched via W O #{} ({})", doc_no, vehicle),
+        )
+        .map_err(map_err)?;
+    }
+    Ok(wo_id)
 }

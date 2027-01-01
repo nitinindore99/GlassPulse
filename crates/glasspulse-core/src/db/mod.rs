@@ -1450,6 +1450,115 @@ impl GlassPulseDb {
         tx.commit()?;
         Ok(job)
     }
+
+    pub fn upsert_pdf_vault(
+        &mut self,
+        sha: &str,
+        file_path: &str,
+        file_name: &str,
+        order_no: &str,
+        customer_name: &str,
+        order_date: &str,
+        firm: &str,
+        doc_type: &str,
+        glass_summary: &str,
+        total_qty: i64,
+        total_sqft: f64,
+        pieces_count: i64,
+        has_sizes: bool,
+        sections_json: &str,
+        source: &str,
+        added_to_cutting: bool,
+    ) -> Result<i64> {
+        let ts = now_iso();
+        self.conn.execute(
+            "INSERT INTO pdf_vault(
+                sha, file_path, file_name, order_no, customer_name, order_date, firm,
+                doc_type, glass_summary, total_qty, total_sqft, pieces_count, has_sizes,
+                sections_json, source, added_to_cutting, created_at, updated_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?17)
+             ON CONFLICT(sha) DO UPDATE SET
+                file_path=excluded.file_path,
+                order_no=excluded.order_no,
+                customer_name=excluded.customer_name,
+                order_date=excluded.order_date,
+                firm=excluded.firm,
+                doc_type=excluded.doc_type,
+                glass_summary=excluded.glass_summary,
+                total_qty=excluded.total_qty,
+                total_sqft=excluded.total_sqft,
+                pieces_count=excluded.pieces_count,
+                has_sizes=excluded.has_sizes,
+                sections_json=excluded.sections_json,
+                added_to_cutting=MAX(pdf_vault.added_to_cutting, excluded.added_to_cutting),
+                updated_at=excluded.updated_at",
+            params![
+                sha,
+                file_path,
+                file_name,
+                order_no,
+                customer_name,
+                order_date,
+                firm,
+                doc_type,
+                glass_summary,
+                total_qty,
+                total_sqft,
+                pieces_count,
+                if has_sizes { 1 } else { 0 },
+                sections_json,
+                source,
+                if added_to_cutting { 1 } else { 0 },
+                ts
+            ],
+        )?;
+        let id: i64 = self
+            .conn
+            .query_row("SELECT id FROM pdf_vault WHERE sha=?1", params![sha], |r| r.get(0))?;
+        Ok(id)
+    }
+
+    pub fn list_work_orders(&self, limit: i64) -> Result<Vec<WorkOrder>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, doc_no, wo_date, vehicle, driver, going_pcs, held_pcs, pdf_path, created_at
+             FROM work_orders ORDER BY id DESC LIMIT ?1",
+        )?;
+        let out = stmt
+            .query_map(params![limit], |r| {
+                Ok(WorkOrder {
+                    id: r.get(0)?,
+                    doc_no: r.get(1)?,
+                    wo_date: r.get(2)?,
+                    vehicle: r.get(3)?,
+                    driver: r.get(4)?,
+                    going_pcs: r.get(5)?,
+                    held_pcs: r.get(6)?,
+                    pdf_path: r.get(7)?,
+                    created_at: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    pub fn insert_work_order(
+        &mut self,
+        doc_no: &str,
+        vehicle: &str,
+        driver: &str,
+        going_pcs: i64,
+        held_pcs: i64,
+        pdf_path: &str,
+    ) -> Result<i64> {
+        let ts = now_iso();
+        let dt = today_iso();
+        self.conn.execute(
+            "INSERT INTO work_orders(doc_no, wo_date, vehicle, driver, going_pcs, held_pcs, pdf_path, created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![doc_no.trim(), dt, vehicle.trim(), driver.trim(), going_pcs, held_pcs, pdf_path, ts],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
 }
 
 #[cfg(test)]

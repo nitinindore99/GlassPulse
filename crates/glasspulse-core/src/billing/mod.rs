@@ -363,6 +363,138 @@ fn draw_rect(layer: &printpdf::PdfLayerReference, x: f64, y: f64, w: f64, h: f64
     layer.add_line(line);
 }
 
+fn ascii_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_control() {
+                c
+            } else if c == '×' {
+                'x'
+            } else if c == '–' || c == '—' {
+                '-'
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+}
+
+/// Export Modern Dispatch Work Order A4 Portrait PDF (paginated, clean table, serial # + vehicle + driver).
+pub fn export_work_order_pdf(
+    doc_no: &str,
+    wo_date: &str,
+    vehicle: &str,
+    driver: &str,
+    orders: &[Order],
+    dest: &Path,
+) -> Result<()> {
+    let (doc, page1, layer1) = PdfDocument::new(
+        &format!("Modern Dispatch W O #{}", doc_no),
+        Mm(210.0),
+        Mm(297.0),
+        "Layer 1",
+    );
+    let font = doc
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| GlassPulseError::Pdf(e.to_string()))?;
+    let font_b = doc
+        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .map_err(|e| GlassPulseError::Pdf(e.to_string()))?;
+
+    let total_pcs: i64 = orders.iter().map(|o| o.qty).sum();
+    let total_sqft: f64 = orders.iter().map(|o| o.sqft).sum();
+    let per_page = 28usize;
+    let chunks: Vec<&[Order]> = if orders.is_empty() {
+        vec![&[]]
+    } else {
+        orders.chunks(per_page).collect()
+    };
+
+    for (pi, chunk) in chunks.iter().enumerate() {
+        let (pid, lid) = if pi == 0 {
+            (page1, layer1)
+        } else {
+            doc.add_page(Mm(210.0), Mm(297.0), "Layer 1")
+        };
+        let layer = doc.get_page(pid).get_layer(lid);
+
+        layer.use_text(
+            format!("MODERN DISPATCH WORK ORDER  #{}", ascii_safe(doc_no)),
+            14.0,
+            Mm(14.0),
+            Mm(282.0),
+            &font_b,
+        );
+        layer.use_text(
+            format!(
+                "Date: {}   |   Vehicle: {}   |   Driver: {}   |   Page {}/{}",
+                ascii_safe(wo_date),
+                ascii_safe(vehicle),
+                ascii_safe(driver),
+                pi + 1,
+                chunks.len()
+            ),
+            9.5,
+            Mm(14.0),
+            Mm(274.0),
+            &font,
+        );
+        layer.use_text(
+            format!(
+                "Total Orders: {}   |   Going Pcs: {}   |   Total Sq.Ft: {:.2}",
+                orders.len(),
+                total_pcs,
+                total_sqft
+            ),
+            9.5,
+            Mm(14.0),
+            Mm(267.0),
+            &font_b,
+        );
+
+        draw_rect(&layer, 14.0, 256.0, 182.0, 8.0);
+        layer.use_text("SR", 8.5, Mm(16.0), Mm(258.8), &font_b);
+        layer.use_text("ORDER #", 8.5, Mm(26.0), Mm(258.8), &font_b);
+        layer.use_text("PARTY", 8.5, Mm(50.0), Mm(258.8), &font_b);
+        layer.use_text("GLASS", 8.5, Mm(104.0), Mm(258.8), &font_b);
+        layer.use_text("QTY", 8.5, Mm(152.0), Mm(258.8), &font_b);
+        layer.use_text("SQFT", 8.5, Mm(167.0), Mm(258.8), &font_b);
+        layer.use_text("POLISH", 8.5, Mm(182.0), Mm(258.8), &font_b);
+
+        let mut y = 249.0;
+        for (idx, ord) in chunk.iter().enumerate() {
+            let sr = pi * per_page + idx + 1;
+            let party = ascii_safe(&ord.customer_name);
+            let glass = ascii_safe(&ord.glass_name);
+            let p_short: String = party.chars().take(26).collect();
+            let g_short: String = glass.chars().take(24).collect();
+            layer.use_text(format!("{}", sr), 8.0, Mm(16.0), Mm(y as f32), &font);
+            layer.use_text(ascii_safe(&ord.order_no), 8.0, Mm(26.0), Mm(y as f32), &font_b);
+            layer.use_text(p_short, 8.0, Mm(50.0), Mm(y as f32), &font);
+            layer.use_text(g_short, 8.0, Mm(104.0), Mm(y as f32), &font);
+            layer.use_text(format!("{}", ord.qty), 8.0, Mm(152.0), Mm(y as f32), &font);
+            layer.use_text(format!("{:.2}", ord.sqft), 8.0, Mm(167.0), Mm(y as f32), &font);
+            layer.use_text(ascii_safe(&ord.polish), 8.0, Mm(182.0), Mm(y as f32), &font);
+            y -= 7.8;
+        }
+
+        layer.use_text(
+            "Prepared by GlassPulse v2.0.2  |  Checked By: _______________   Driver Sign: _______________",
+            8.0,
+            Mm(14.0),
+            Mm(14.0),
+            &font,
+        );
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut bw = BufWriter::new(&mut out);
+        doc.save(&mut bw).map_err(|e| GlassPulseError::Pdf(e.to_string()))?;
+    }
+    atomic_write_bytes(dest, &out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

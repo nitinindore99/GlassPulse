@@ -27,7 +27,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { STRINGS, type Lang } from './i18n/strings';
-import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri } from './lib/api';
+import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri, pickOpenFile, pickSaveFile } from './lib/api';
 import type {
   AppConfig,
   BackupInfo,
@@ -39,6 +39,9 @@ import type {
 } from './lib/types';
 import { CuttingMapSvg } from './components/CuttingMapSvg';
 import { GreenBarChart, TrendLineSvg } from './components/MiniCharts';
+import { PdfVaultScreen } from './screens/PdfVaultScreen';
+import { WorkOrderScreen } from './screens/WorkOrderScreen';
+import { AnalyticsScreen } from './screens/AnalyticsScreen';
 
 type Route =
   | 'dashboard'
@@ -1013,6 +1016,23 @@ export default function App() {
                   </p>
                 </div>
                 <div className="row-flex">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      if (!isTauri()) return notify('Open GlassPulse.exe to save A4 PDF');
+                      const dest = await pickSaveFile(`${cutPlan.plan_code}.pdf`, [{ name: 'PDF Document', extensions: ['pdf'] }]);
+                      if (!dest) return;
+                      try {
+                        await api.exportCutPlanPdf(cutPlan, dest);
+                        notify(`A4 Cut Plan PDF saved: ${dest}`);
+                      } catch (e) {
+                        notify(String(e));
+                      }
+                    }}
+                  >
+                    <Download size={15} /> {t('exportPdfBtn')}
+                  </button>
                   <button type="button" className="btn" onClick={() => setMonoPrint((m) => !m)}>
                     <Printer size={15} /> {monoPrint ? 'Color View' : 'B&W Print View'}
                   </button>
@@ -1100,6 +1120,19 @@ export default function App() {
                   <h1 className="page-title">{t('navInventory')}</h1>
                   <p className="page-subtitle">Double-entry sheet stock, Rack/A-Frame locations, and reusable offcut remnants</p>
                 </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    if (!isTauri()) return notify('Open GlassPulse.exe to export inventory Excel');
+                    const dest = await pickSaveFile('GlassPulse_Inventory.xlsx', [{ name: 'Excel Workbook', extensions: ['xlsx'] }]);
+                    if (!dest) return;
+                    await api.exportInventoryXlsx(dest);
+                    notify(`Inventory exported: ${dest}`);
+                  }}
+                >
+                  <Download size={14} /> {t('exportExcelBtn')}
+                </button>
               </div>
               <div className="tabs">
                 <button type="button" className={`tab-btn ${invTab === 'stock' ? 'active' : ''}`} onClick={() => setInvTab('stock')}>{t('stockLedger')}</button>
@@ -1132,7 +1165,7 @@ export default function App() {
               ) : (
                 <div className="table-wrap">
                   <table className="gp-table">
-                    <thead><tr><th>Glass</th><th>Brand</th><th>Size</th><th>Rack</th><th className="num">Qty</th><th className="num">Sq.Ft</th><th className="num">Rate/sf</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Glass</th><th>Brand</th><th>Size</th><th>Rack</th><th className="num">Qty</th><th className="num">Sq.Ft</th><th>Adjust</th><th>Status</th></tr></thead>
                     <tbody>
                       {(invTab === 'alerts' ? lowStockList : inventory).map((i) => (
                         <tr key={i.id}>
@@ -1142,7 +1175,42 @@ export default function App() {
                           <td><span className="badge">{i.rack_code || 'Unassigned'}</span></td>
                           <td className="num">{i.qty}</td>
                           <td className="num">{i.total_sqft.toFixed(1)}</td>
-                          <td className="num">₹{i.rate}</td>
+                          <td>
+                            <div className="row-flex">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={async () => {
+                                  if (!isTauri()) {
+                                    setInventory((prev) => prev.map((x) => (x.id === i.id ? { ...x, qty: Math.max(0, x.qty - 1) } : x)));
+                                    return;
+                                  }
+                                  try {
+                                    await api.adjustInventory(i.id, -1, 'MANUAL', 'UI', 'Quick -1');
+                                    await reloadAll();
+                                  } catch (e) { notify(String(e)); }
+                                }}
+                              >
+                                -1
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={async () => {
+                                  if (!isTauri()) {
+                                    setInventory((prev) => prev.map((x) => (x.id === i.id ? { ...x, qty: x.qty + 1 } : x)));
+                                    return;
+                                  }
+                                  try {
+                                    await api.adjustInventory(i.id, 1, 'INWARD', 'UI', 'Quick +1');
+                                    await reloadAll();
+                                  } catch (e) { notify(String(e)); }
+                                }}
+                              >
+                                +1
+                              </button>
+                            </div>
+                          </td>
                           <td>
                             <span className={`badge ${i.qty <= 0 ? 'badge-danger' : i.qty <= i.min_qty ? 'badge-warn' : 'badge-green'}`}>
                               {i.qty <= 0 ? 'OUT' : i.qty <= i.min_qty ? 'LOW' : 'IN STOCK'}
@@ -1157,28 +1225,16 @@ export default function App() {
             </>
           )}
 
-          {(route === 'pdf_vault' || route === 'wo' || route === 'analytics') && (
-            <section className="card">
-              <h1 className="page-title mb-12">
-                {route === 'pdf_vault' ? t('navPdfVault') : route === 'wo' ? t('navWo') : t('navAnalytics')}
-              </h1>
-              <p className="page-subtitle mb-16">
-                {route === 'pdf_vault'
-                  ? 'Multi-heading PDF Job Card import with strict glass stock verification, Select All/Clear/Default Cut-Here rules, and Proforma Invoice auto-filter.'
-                  : route === 'wo'
-                    ? 'Modern Dispatch Work Order Builder (Serial #114+, Going/Held piece split, vehicle & driver assignment, print-ready A4 output).'
-                    : 'Zero-format-drift Working Excel sync, CSV/XLSX exports with native charts, and glass/party trend analytics.'}
-              </p>
-              <div className="row-flex">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => notify(isTauri() ? 'Ready via native Rust file dialog' : 'Connects to native file picker in GlassPulse.exe')}
-                >
-                  <FileText size={15} /> {route === 'pdf_vault' ? 'Select PDF / Excel Order' : route === 'wo' ? 'Generate Dispatch W O' : t('exportExcelBtn')}
-                </button>
-              </div>
-            </section>
+          {route === 'pdf_vault' && (
+            <PdfVaultScreen lang={lang} onNotify={notify} onDataChanged={reloadAll} />
+          )}
+
+          {route === 'wo' && (
+            <WorkOrderScreen lang={lang} orders={orders} cfg={cfg} onNotify={notify} onDataChanged={reloadAll} />
+          )}
+
+          {route === 'analytics' && (
+            <AnalyticsScreen lang={lang} orders={orders} cutPlan={cutPlan} onNotify={notify} onDataChanged={reloadAll} />
           )}
 
           {route === 'recovery' && (
@@ -1189,6 +1245,16 @@ export default function App() {
                   <p className="page-subtitle">Daily rolling local backups, Nitomation v4.0 DB migrator, and verified GitHub Releases auto-updater</p>
                 </div>
                 <div className="row-flex">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      if (!isTauri()) return notify('Integrity check runs inside GlassPulse.exe');
+                      notify(`SQLite Integrity: ${await api.integrityCheck()}`);
+                    }}
+                  >
+                    <CheckCircle2 size={15} /> Integrity Check
+                  </button>
                   <button
                     type="button"
                     className="btn"
@@ -1231,17 +1297,29 @@ export default function App() {
               )}
 
               <section className="card mb-16">
-                <strong className="small">Migrate Legacy Nitomation Database (`nitcore_v2.db`)</strong>
+                <strong className="small">Migrate Legacy Nitomation Database (nitcore_v2.db)</strong>
                 <div className="row-flex mt-12">
                   <input className="input" style={{ flex: 1 }} placeholder="Path to nitcore_v2.db" value={legacyPath} onChange={(e) => setLegacyPath(e.target.value)} />
                   <button
                     type="button"
                     className="btn"
                     onClick={async () => {
-                      if (!isTauri() || !legacyPath) return notify('Provide nitcore_v2.db path inside GlassPulse.exe');
-                      await api.migrateLegacyDb(legacyPath);
-                      await reloadAll();
-                      notify('Migration completed cleanly with pre-backup!');
+                      const picked = await pickOpenFile([{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }]);
+                      if (picked) setLegacyPath(picked);
+                    }}
+                  >
+                    Browse...
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={async () => {
+                      if (!isTauri() || !legacyPath) return notify('Select nitcore_v2.db first');
+                      try {
+                        await api.migrateLegacyDb(legacyPath);
+                        await reloadAll();
+                        notify('Migration completed cleanly with pre-backup!');
+                      } catch (e) { notify(String(e)); }
                     }}
                   >
                     Import Legacy Data
@@ -1251,16 +1329,32 @@ export default function App() {
 
               <div className="table-wrap">
                 <table className="gp-table">
-                  <thead><tr><th>Backup File</th><th>Created</th><th className="num">Size</th></tr></thead>
+                  <thead><tr><th>Backup File</th><th>Created</th><th className="num">Size</th><th>Restore</th></tr></thead>
                   <tbody>
                     {backups.length === 0 ? (
-                      <tr><td colSpan={3} className="muted small">No backups listed yet (created automatically daily in local AppData).</td></tr>
+                      <tr><td colSpan={4} className="muted small">No backups listed yet (created automatically daily in local AppData).</td></tr>
                     ) : (
                       backups.map((b) => (
                         <tr key={b.path}>
                           <td>{b.file_name}</td>
                           <td className="tabular">{b.created_at}</td>
                           <td className="num">{Math.round(b.size_bytes / 1024)} KB</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={async () => {
+                                if (!isTauri()) return;
+                                try {
+                                  await api.restoreBackup(b.path);
+                                  await reloadAll();
+                                  notify(`Restored backup: ${b.file_name}`);
+                                } catch (e) { notify(String(e)); }
+                              }}
+                            >
+                              Restore
+                            </button>
+                          </td>
                         </tr>
                       ))
                     )}

@@ -274,3 +274,25 @@ pub struct GlobalSearchHit {
     pub subtitle: String,
     pub badge: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkOrder {
+    pub id: i64,
+    pub doc_no: String,
+    pub wo_date: String,
+    pub vehicle: String,
+    pub driver: String,
+    pub going_pcs: i64,
+    pub held_pcs: i64,
+    pub pdf_path: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcelImportSummary {
+    pub file_name: String,
+    pub orders_added: usize,
+    pub orders_skipped_dup: usize,
+    pub stock_upserted: usize,
+    pub warnings: Vec<String>,
+}
