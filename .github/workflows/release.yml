@@ -1,0 +1,89 @@
+name: Build & Release GlassPulse (Windows EXE)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: Run Rust core unit tests
+        run: cargo test -p glasspulse-core --locked || cargo test -p glasspulse-core
+
+      - name: Install UI dependencies & build frontend
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Tauri CLI v2
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build GlassPulse Windows EXE & NSIS Installer
+        run: cargo tauri build --config src-tauri/tauri.conf.json
+
+      - name: Package Portable GlassPulse.exe & Release Assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $exePath = "target/release/glasspulse.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Compiled binary not found at $exePath"
+          }
+          Copy-Item $exePath "dist-release/GlassPulse.exe" -Force
+          Compress-Archive -Path "dist-release/GlassPulse.exe" -DestinationPath "dist-release/GlassPulse-Portable.zip" -Force
+
+          $nsis = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if ($null -ne $nsis) {
+            Copy-Item $nsis.FullName "dist-release/GlassPulse-Setup.exe" -Force
+          }
+
+          Get-ChildItem dist-release | Select-Object Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassPulse-Windows
+          path: dist-release/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
+          name: "GlassPulse ${{ github.event.inputs.release_tag || github.ref_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist-release/GlassPulse.exe
+            dist-release/GlassPulse-Portable.zip
+            dist-release/GlassPulse-Setup.exe

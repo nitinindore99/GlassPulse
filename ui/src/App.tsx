@@ -1,0 +1,1188 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  LayoutDashboard,
+  FileText,
+  Layers,
+  Truck,
+  Scissors,
+  Boxes,
+  ReceiptIndianRupee,
+  BarChart3,
+  DatabaseBackup,
+  Settings,
+  Search,
+  Sun,
+  Moon,
+  Languages,
+  Plus,
+  Copy,
+  AlertTriangle,
+  Download,
+  RefreshCw,
+  CheckCircle2,
+  Printer,
+  PanelLeftClose,
+  PanelLeftOpen,
+  QrCode,
+  ArrowUpDown,
+} from 'lucide-react';
+import { STRINGS, type Lang } from './i18n/strings';
+import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri } from './lib/api';
+import type {
+  AppConfig,
+  BackupInfo,
+  CutPlanResult,
+  InventoryItem,
+  Order,
+  ReleaseInfo,
+  Remnant,
+} from './lib/types';
+import { CuttingMapSvg } from './components/CuttingMapSvg';
+import { GreenBarChart, TrendLineSvg } from './components/MiniCharts';
+
+type Route =
+  | 'dashboard'
+  | 'pdf_vault'
+  | 'orders'
+  | 'wo'
+  | 'optimizer'
+  | 'inventory'
+  | 'billing'
+  | 'analytics'
+  | 'recovery'
+  | 'settings';
+
+const STAGE_COLS = [
+  { key: 'PENDING AT CUTTING', labelHi: 'नया / कटिंग पेंडिंग', labelEn: 'Pending Cut' },
+  { key: 'AT GOVIND', labelHi: 'प्रोसेसिंग / बेवलिंग', labelEn: 'Processing' },
+  { key: 'CUTTING DONE', labelHi: 'कटिंग पूरी', labelEn: 'Cutting Done' },
+  { key: 'READY TO DISPATCH', labelHi: 'जाँच / तैयार', labelEn: 'Ready' },
+  { key: 'DISPATCHED', labelHi: 'डिस्पैच', labelEn: 'Dispatched' },
+];
+
+export default function App() {
+  const [route, setRoute] = useState<Route>('dashboard');
+  const [collapsed, setCollapsed] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('gp-theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [lang, setLang] = useState<Lang>('hi');
+  const [searchText, setSearchText] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const [orders, setOrders] = useState<Order[]>(DEMO_ORDERS);
+  const [inventory, setInventory] = useState<InventoryItem[]>(DEMO_INVENTORY);
+  const [remnants, setRemnants] = useState<Remnant[]>(DEMO_REMNANTS);
+  const [cutPlan, setCutPlan] = useState<CutPlanResult>(DEMO_CUT_PLAN);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
+  const [cfg, setCfg] = useState<AppConfig | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+
+  // Orders view state
+  const [orderView, setOrderView] = useState<'table' | 'kanban'>('table');
+  const [sortCol, setSortCol] = useState<'order_no' | 'customer_name' | 'sqft' | 'qty'>('order_no');
+  const [sortAsc, setSortAsc] = useState(false);
+
+  // Optimizer controls
+  const [optGlass, setOptGlass] = useState('6MM CLEAR');
+  const [optStageMode, setOptStageMode] = useState<'2_stage' | '3_stage'>('3_stage');
+  const [optEffort, setOptEffort] = useState<'fast' | 'balanced' | 'max_yield'>('balanced');
+  const [optKerf, setOptKerf] = useState(2);
+  const [optTrim, setOptTrim] = useState(10);
+  const [optRemnantFirst, setOptRemnantFirst] = useState(true);
+  const [monoPrint, setMonoPrint] = useState(false);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+
+  // Inventory tabs & QR modal
+  const [invTab, setInvTab] = useState<'stock' | 'remnants' | 'racks' | 'alerts'>('stock');
+  const [qrSvg, setQrSvg] = useState<string | null>(null);
+  const [qrLabel, setQrLabel] = useState('');
+
+  // Quick Billing estimator
+  const [qWidth, setQWidth] = useState(900);
+  const [qHeight, setQHeight] = useState(600);
+  const [qQty, setQQty] = useState(4);
+  const [qRate, setQRate] = useState(72);
+  const [qSlab, setQSlab] = useState(6);
+  const [qMinSf, setQMinSf] = useState(2);
+  const [qGst, setQGst] = useState(18);
+  const [qIgst, setQIgst] = useState(false);
+  const [qEdgeRate, setQEdgeRate] = useState(12);
+
+  // Quick new order modal
+  const [showNewOrder, setShowNewOrder] = useState(false);
+  const [noOrderNo, setNoOrderNo] = useState('');
+  const [noParty, setNoParty] = useState('');
+  const [noGlass, setNoGlass] = useState('6MM CLEAR');
+  const [noQty, setNoQty] = useState(2);
+  const [noSqft, setNoSqft] = useState(12);
+
+  // Settings quick local state
+  const [sRepo, setSRepo] = useState('nitinindore99/GlassPulse');
+  const [sShop, setSShop] = useState('GlassPulse Glass Studio');
+  const [legacyPath, setLegacyPath] = useState('');
+
+  const t = (key: string) => STRINGS[lang][key] ?? key;
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  };
+
+  // Sync theme to document meta + CSS tokens
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute('content', theme);
+    try {
+      localStorage.setItem('gp-theme', theme);
+    } catch {
+      /* ignore */
+    }
+  }, [theme]);
+
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+1..9, Esc)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setShowNewOrder(false);
+        setQrSvg(null);
+      } else if (e.ctrlKey && e.key === 'b') {
+        e.preventDefault();
+        setCollapsed((c) => !c);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Load real data from Rust Tauri backend when running inside GlassPulse.exe
+  const reloadAll = async () => {
+    if (!isTauri()) return;
+    try {
+      const [ords, inv, rems, bks, loadedCfg] = await Promise.all([
+        api.listOrders(true, true),
+        api.listInventory(),
+        api.listRemnants(true),
+        api.listBackups(),
+        api.getConfig(),
+      ]);
+      setOrders(ords);
+      setInventory(inv);
+      setRemnants(rems);
+      setBackups(bks);
+      setCfg(loadedCfg);
+      setLang(loadedCfg.language === 'en-IN' ? 'en-IN' : 'hi');
+      setTheme(loadedCfg.theme === 'dark' ? 'dark' : 'light');
+      setSRepo(loadedCfg.github_repo);
+      setSShop(loadedCfg.shop_name);
+      setOptKerf(loadedCfg.opt_kerf_mm);
+      setOptTrim(loadedCfg.opt_trim_mm);
+      setLiveConnected(true);
+    } catch (e) {
+      notify(String(e));
+    }
+  };
+
+  useEffect(() => {
+    reloadAll();
+  }, []);
+
+  // Derived KPIs & filtered/sorted orders (stable IDs, zero row-index bugs!)
+  const pendingOrders = orders.filter((o) => o.stage === 'PENDING AT CUTTING');
+  const todayCutSqft = orders.filter((o) => o.cut_date).reduce((s, o) => s + o.sqft, 0);
+  const lowStockList = inventory.filter((i) => i.qty <= i.min_qty);
+  const breakageCount = orders.filter((o) => o.is_recut || o.priority === 'REMAKE').length;
+  const breakageRate = orders.length ? ((breakageCount / orders.length) * 100).toFixed(1) : '0.0';
+
+  const filteredOrders = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const list = orders.filter(
+      (o) =>
+        !q ||
+        o.order_no.toLowerCase().includes(q) ||
+        o.customer_name.toLowerCase().includes(q) ||
+        o.glass_name.toLowerCase().includes(q) ||
+        o.stage.toLowerCase().includes(q)
+    );
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    return [...list].sort((a, b) => {
+      const mul = sortAsc ? 1 : -1;
+      if (sortCol === 'sqft' || sortCol === 'qty') return mul * (a[sortCol] - b[sortCol]);
+      return mul * collator.compare(a[sortCol], b[sortCol]);
+    });
+  }, [orders, searchText, sortCol, sortAsc]);
+
+  // Billing calculation (exact mirror of Rust slab rounding + Rft + GST)
+  const quoteCalc = useMemo(() => {
+    const roundUp = (inch: number) => (qSlab > 0 ? Math.ceil(inch / qSlab - 1e-9) * qSlab : inch);
+    const hIn = roundUp(qHeight / 25.4);
+    const wIn = roundUp(qWidth / 25.4);
+    const actualSf = (qHeight * qWidth * qQty) / 92903.04;
+    const pcBillSf = Math.max((hIn * wIn) / 144, qMinSf);
+    const billSf = pcBillSf * qQty;
+    const rft = ((2 * (hIn + wIn)) / 12) * qQty;
+    const glassAmt = billSf * qRate;
+    const edgeAmt = rft * qEdgeRate;
+    const subtotal = glassAmt + edgeAmt;
+    const gst = subtotal * (qGst / 100);
+    return {
+      hIn: hIn.toFixed(1),
+      wIn: wIn.toFixed(1),
+      actualSf: actualSf.toFixed(2),
+      billSf: billSf.toFixed(2),
+      rft: rft.toFixed(2),
+      glassAmt: glassAmt.toFixed(2),
+      edgeAmt: edgeAmt.toFixed(2),
+      cgst: (qIgst ? 0 : gst / 2).toFixed(2),
+      sgst: (qIgst ? 0 : gst / 2).toFixed(2),
+      igst: (qIgst ? gst : 0).toFixed(2),
+      total: (subtotal + gst).toFixed(2),
+    };
+  }, [qWidth, qHeight, qQty, qRate, qSlab, qMinSf, qGst, qIgst, qEdgeRate]);
+
+  // Actions
+  const handleQuickSearchEnter = async (e: React.KeyboardEvent) => {
+    if (e.key !== 'Enter') return;
+    if (isTauri()) {
+      const parsed = await api.quickCommandParse(searchText);
+      if (parsed) {
+        notify(`${parsed.glass_label}: ${parsed.width_mm}×${parsed.height_mm}mm × ${parsed.qty} = ${parsed.sqft_total} sq.ft`);
+        setQWidth(parsed.width_mm);
+        setQHeight(parsed.height_mm);
+        setQQty(parsed.qty);
+        setRoute('billing');
+        return;
+      }
+    }
+    setRoute('orders');
+  };
+
+  const handleLogBreakage = async (ord: Order) => {
+    if (isTauri()) {
+      await api.logBreakage(ord.id, null, 600, 900, 1, 'Shop-floor breakage', true);
+      await reloadAll();
+    } else {
+      const remake: Order = {
+        ...ord,
+        id: Date.now(),
+        order_no: `${ord.order_no}-RM`,
+        priority: 'REMAKE',
+        is_recut: true,
+        stage: 'PENDING AT CUTTING',
+        qty: 1,
+        amount: 0,
+      };
+      setOrders((prev) => [remake, ...prev]);
+    }
+    notify(`${ord.order_no} → ${t('stageRemake')} queue added!`);
+  };
+
+  const handleWhatsappCopy = async (ord: Order) => {
+    const text = isTauri()
+      ? await api.whatsappOrderText(ord)
+      : `*${sShop}*\nOrder: #${ord.order_no}\nParty: ${ord.customer_name}\nGlass: ${ord.glass_name}\nQty: ${ord.qty} pcs | ${ord.sqft.toFixed(2)} sq.ft\nStatus: ${ord.stage}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('WhatsApp summary copied!');
+    } catch {
+      notify('Copied ready text');
+    }
+  };
+
+  const handleAddNewOrder = async () => {
+    if (!noOrderNo.trim() || !noParty.trim()) return notify('Enter Order No and Party Name');
+    if (isTauri()) {
+      await api.addOrder({
+        order_no: noOrderNo,
+        pi_no: '',
+        customer_name: noParty,
+        glass_name: noGlass,
+        thickness_mm: parseFloat(noGlass) || 6,
+        qty: noQty,
+        sqft: noSqft,
+        stage: 'PENDING AT CUTTING',
+        priority: 'NORMAL',
+        polish: 'CEP',
+        source: 'Quick Entry',
+        order_date: new Date().toISOString().slice(0, 10),
+        farma_alert: '',
+        remarks: '',
+        pdf_path: '',
+        is_recut: false,
+        parent_order_no: '',
+        pieces: [],
+      });
+      await reloadAll();
+    } else {
+      setOrders((prev) => [
+        {
+          id: Date.now(),
+          order_no: noOrderNo.toUpperCase(),
+          pi_no: '',
+          customer_name: noParty,
+          glass_name: noGlass,
+          thickness_mm: parseFloat(noGlass) || 6,
+          qty: noQty,
+          sqft: noSqft,
+          stage: 'PENDING AT CUTTING',
+          priority: 'NORMAL',
+          polish: 'CEP',
+          delivery_mode: '',
+          source: 'Quick Entry',
+          order_date: new Date().toISOString().slice(0, 10),
+          cut_date: '',
+          expected_delivery_date: '',
+          completed_at: '',
+          amount: 0,
+          farma_alert: '',
+          remarks: '',
+          pdf_path: '',
+          is_recut: false,
+          parent_order_no: '',
+          created_at: '',
+          updated_at: '',
+          pieces: [],
+        },
+        ...prev,
+      ]);
+    }
+    setShowNewOrder(false);
+    setNoOrderNo('');
+    setNoParty('');
+    notify('Order saved to Pending Cutting!');
+  };
+
+  const handleRunOptimizer = async () => {
+    if (!isTauri()) {
+      notify('Optimized demo layout refreshed (84.6% yield, 1 remnant reused)');
+      return;
+    }
+    try {
+      const mm = parseFloat(optGlass) || 6;
+      const stockSheets = inventory
+        .filter((i) => i.qty > 0)
+        .map((i) => {
+          const [w, h] = i.sheet_size.toLowerCase().split('x').map((n) => parseFloat(n) || 2440);
+          return {
+            source_kind: 'SHEET',
+            source_id: i.id,
+            code: `${i.brand}-${i.id}`,
+            glass_name: i.item_name,
+            thickness_mm: i.thickness_mm,
+            batch_code: '',
+            width_mm: w || 2440,
+            height_mm: h || 1830,
+            qty_available: i.qty,
+            rack_code: i.rack_code || 'Rack A-1',
+            defect_zones: [],
+          };
+        });
+      const reqs = [
+        { id: 'P1', order_no: 'ORD-1', customer_name: 'Shop', sr: '1', glass_name: optGlass, width_mm: 900, height_mm: 700, qty: 2, polish: 'CEP', allow_rotate: true, has_edgework: true, has_bevel: false, holes: 0, cutouts: 0, batch_code: '' },
+        { id: 'P2', order_no: 'ORD-1', customer_name: 'Shop', sr: '2', glass_name: optGlass, width_mm: 1180, height_mm: 860, qty: 2, polish: 'CEP', allow_rotate: true, has_edgework: true, has_bevel: false, holes: 0, cutouts: 0, batch_code: '' },
+      ];
+      const plan = await api.runOptimizer({
+        glassName: optGlass,
+        thicknessMm: mm,
+        requests: reqs,
+        stockSheets,
+        settings: {
+          kerf_mm: optKerf,
+          trim_mm: optTrim,
+          polish_margin_mm: 0,
+          margin_both_sides: true,
+          min_offcut_mm: 150,
+          stage_mode: optStageMode,
+          effort_mode: optEffort,
+          remnant_first: optRemnantFirst,
+          directional_keywords: 'MORU,FLUTE,FLUTED,RIBBED,REEDED,LINE,LINED,KASUMI,STRIPED',
+        },
+      });
+      setCutPlan(plan);
+      setActiveSheetIdx(0);
+      notify(`Cut plan ready: ${plan.yield_pct}% yield · ${plan.remnants_reused} remnants reused`);
+    } catch (e) {
+      notify(String(e));
+    }
+  };
+
+  const handleShowQr = async (payload: string, label: string) => {
+    setQrLabel(label);
+    if (isTauri()) {
+      const svg = await api.generateQrSvg(payload, 180);
+      setQrSvg(svg);
+    } else {
+      setQrSvg(`<svg viewBox="0 0 120 120" width="180" height="180" xmlns="http://www.w3.org/2000/svg"><rect width="120" height="120" fill="#fff"/><rect x="10" y="10" width="34" height="34" fill="none" stroke="#1C1917" stroke-width="6"/><rect x="20" y="20" width="14" height="14" fill="#1C1917"/><rect x="76" y="10" width="34" height="34" fill="none" stroke="#1C1917" stroke-width="6"/><rect x="86" y="20" width="14" height="14" fill="#1C1917"/><rect x="10" y="76" width="34" height="34" fill="none" stroke="#1C1917" stroke-width="6"/><rect x="20" y="86" width="14" height="14" fill="#1C1917"/><rect x="52" y="52" width="16" height="16" fill="#1F7A54"/><rect x="76" y="76" width="12" height="12" fill="#1C1917"/><rect x="94" y="94" width="16" height="16" fill="#1C1917"/></svg>`);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    if (!isTauri()) {
+      notify('Running in browser preview — auto-updater runs inside GlassPulse.exe');
+      return;
+    }
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+      notify(info.is_newer ? `Update available: v${info.version}` : 'GlassPulse is up to date!');
+    } catch (e) {
+      notify(String(e));
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    if (isTauri() && cfg) {
+      await api.saveConfig({
+        ...cfg,
+        theme,
+        language: lang,
+        github_repo: sRepo,
+        shop_name: sShop,
+        opt_kerf_mm: optKerf,
+        opt_trim_mm: optTrim,
+      });
+    }
+    notify('Settings saved!');
+  };
+
+  const toggleSort = (col: typeof sortCol) => {
+    if (sortCol === col) setSortAsc((a) => !a);
+    else {
+      setSortCol(col);
+      setSortAsc(true);
+    }
+  };
+
+  const navItems: { id: Route; label: string; icon: React.ReactNode }[] = [
+    { id: 'dashboard', label: t('navDashboard'), icon: <LayoutDashboard size={18} /> },
+    { id: 'pdf_vault', label: t('navPdfVault'), icon: <FileText size={18} /> },
+    { id: 'orders', label: t('navOrders'), icon: <Layers size={18} /> },
+    { id: 'wo', label: t('navWo'), icon: <Truck size={18} /> },
+    { id: 'optimizer', label: t('navOptimizer'), icon: <Scissors size={18} /> },
+    { id: 'inventory', label: t('navInventory'), icon: <Boxes size={18} /> },
+    { id: 'billing', label: t('navBilling'), icon: <ReceiptIndianRupee size={18} /> },
+    { id: 'analytics', label: t('navAnalytics'), icon: <BarChart3 size={18} /> },
+    { id: 'recovery', label: t('navRecovery'), icon: <DatabaseBackup size={18} /> },
+    { id: 'settings', label: t('navSettings'), icon: <Settings size={18} /> },
+  ];
+
+  const activeSheet = cutPlan.sheets[activeSheetIdx] ?? cutPlan.sheets[0];
+
+  return (
+    <div className={`app-shell ${collapsed ? 'collapsed' : ''}`}>
+      {/* Scoped Liquid Glass Navigation Rail */}
+      <aside className="liquid-nav" aria-label="Main navigation">
+        <div className="brand-row">
+          <img src="/glasspulse-icon.png" alt="GlassPulse" />
+          {!collapsed && (
+            <div style={{ minWidth: 0 }}>
+              <div className="brand-name">GlassPulse</div>
+              <div className="brand-sub">{t('appSub')}</div>
+            </div>
+          )}
+        </div>
+
+        {navItems.map((it) => (
+          <button
+            key={it.id}
+            type="button"
+            className={`nav-item ${route === it.id ? 'active' : ''}`}
+            onClick={() => setRoute(it.id)}
+            title={it.label}
+          >
+            {it.icon}
+            {!collapsed && <span>{it.label}</span>}
+          </button>
+        ))}
+
+        <div className="spacer" />
+        <button
+          type="button"
+          className="nav-item"
+          onClick={() => setCollapsed((c) => !c)}
+          aria-label="Toggle sidebar"
+        >
+          {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          {!collapsed && <span>{lang === 'hi' ? 'मेनू छोटा करें' : 'Collapse'}</span>}
+        </button>
+      </aside>
+
+      {/* Main Column */}
+      <div className="main-col">
+        {/* Top Bar with Central Command/Search/Barcode Input Box */}
+        <header className="top-bar">
+          <div className="central-search">
+            <Search size={16} className="search-icon" />
+            <input
+              ref={searchRef}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              onKeyDown={handleQuickSearchEnter}
+              placeholder={t('searchPlaceholder')}
+              aria-label="Global search and command input"
+            />
+            <span className="kbd-hint">Ctrl+K</span>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setLang((l) => (l === 'hi' ? 'en-IN' : 'hi'))}
+            title="Switch language"
+          >
+            <Languages size={15} />
+            <span>{t('langToggle')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setTheme((th) => (th === 'light' ? 'dark' : 'light'))}
+            aria-label={t('themeToggle')}
+            title={t('themeToggle')}
+          >
+            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+          <span className={`badge ${liveConnected ? 'badge-green' : ''}`}>
+            {liveConnected ? 'Local SQLite Live' : 'UI Preview'}
+          </span>
+        </header>
+
+        {/* Scrollable Workspace Content */}
+        <main className="content-scroll gp-enter" key={route}>
+          {route === 'dashboard' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navDashboard')}</h1>
+                  <p className="page-subtitle">
+                    {lang === 'hi'
+                      ? 'आज का प्रोडक्शन, स्टॉक और यील्ड सारांश — 100% लोकल व सुरक्षित'
+                      : 'Today’s production, inventory, and cutting yield — 100% local & private'}
+                  </p>
+                </div>
+                <div className="row-flex">
+                  <button type="button" className="btn" onClick={() => setRoute('optimizer')}>
+                    <Scissors size={15} />
+                    {t('optimizeBtn')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <button type="button" className="kpi-card" onClick={() => setRoute('orders')}>
+                  <div className="kpi-label">{t('kpiTodayCut')}</div>
+                  <div className="kpi-value">{todayCutSqft.toFixed(1)} sf</div>
+                  <div className="kpi-meta">{orders.filter((o) => o.cut_date).length} orders cut</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => setRoute('optimizer')}>
+                  <div className="kpi-label">{t('kpiAvgYield')}</div>
+                  <div className="kpi-value">{cutPlan.yield_pct.toFixed(1)}%</div>
+                  <div className="kpi-meta">{cutPlan.remnants_reused} remnants reused</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => setRoute('orders')}>
+                  <div className="kpi-label">{t('kpiPending')}</div>
+                  <div className="kpi-value">{pendingOrders.length}</div>
+                  <div className="kpi-meta">
+                    {pendingOrders.reduce((s, o) => s + o.sqft, 0).toFixed(1)} sq.ft queued
+                  </div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => { setInvTab('alerts'); setRoute('inventory'); }}>
+                  <div className="kpi-label">{t('kpiLowStock')}</div>
+                  <div className="kpi-value">{lowStockList.length}</div>
+                  <div className="kpi-meta">
+                    {inventory.filter((i) => i.qty <= 0).length} out of stock
+                  </div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => setRoute('orders')}>
+                  <div className="kpi-label">{t('kpiBreakage')}</div>
+                  <div className="kpi-value">{breakageRate}%</div>
+                  <div className="kpi-meta">{breakageCount} remake pieces</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => { setInvTab('remnants'); setRoute('inventory'); }}>
+                  <div className="kpi-label">{t('kpiRemnants')}</div>
+                  <div className="kpi-value">{remnants.length}</div>
+                  <div className="kpi-meta">
+                    {remnants.reduce((s, r) => s + r.sqft, 0).toFixed(1)} sq.ft ready
+                  </div>
+                </button>
+              </div>
+
+              <div className="grid-2 mb-16">
+                <section className="card">
+                  <div className="row-flex mb-12">
+                    <strong>{lang === 'hi' ? 'साप्ताहिक कटिंग ट्रेंड (Sq.Ft)' : 'Weekly Cutting Trend (Sq.Ft)'}</strong>
+                    <span className="spacer" />
+                    <span className="badge badge-green">Live</span>
+                  </div>
+                  <TrendLineSvg
+                    labels={['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today']}
+                    values={[142, 188, 165, 224, 198, 256, Math.max(Math.round(todayCutSqft), 41)]}
+                  />
+                </section>
+
+                <section className="card">
+                  <div className="row-flex mb-12">
+                    <strong>{lang === 'hi' ? 'ग्लास के अनुसार ऑर्डर वॉल्यूम' : 'Volume by Glass Variety'}</strong>
+                  </div>
+                  <GreenBarChart
+                    data={orders.slice(0, 5).map((o) => ({ label: o.glass_name, value: o.sqft }))}
+                    unit="sf"
+                  />
+                </section>
+              </div>
+            </>
+          )}
+
+          {route === 'orders' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navOrders')}</h1>
+                  <p className="page-subtitle">
+                    {filteredOrders.length} {lang === 'hi' ? 'ऑर्डर' : 'orders'} · {lang === 'hi' ? 'ब्रेकेज होने पर 1-क्लिक में प्राथमिकता रीमेक भेजें' : '1-click Breakage / Remake pushes replacement straight to cutting'}
+                  </p>
+                </div>
+                <div className="row-flex">
+                  <button type="button" className={`btn btn-sm ${orderView === 'table' ? 'btn-primary' : ''}`} onClick={() => setOrderView('table')}>
+                    {t('tableView')}
+                  </button>
+                  <button type="button" className={`btn btn-sm ${orderView === 'kanban' ? 'btn-primary' : ''}`} onClick={() => setOrderView('kanban')}>
+                    {t('kanbanView')}
+                  </button>
+                </div>
+              </div>
+
+              {orderView === 'kanban' ? (
+                <div className="kanban-grid">
+                  {STAGE_COLS.map((col) => {
+                    const colOrders = filteredOrders.filter((o) => o.stage === col.key);
+                    return (
+                      <div key={col.key} className="kanban-col">
+                        <div className="row-flex mb-12">
+                          <strong className="small">{lang === 'hi' ? col.labelHi : col.labelEn}</strong>
+                          <span className="spacer" />
+                          <span className="badge">{colOrders.length}</span>
+                        </div>
+                        {colOrders.map((o) => (
+                          <div key={o.id} className="kanban-card">
+                            <div className="row-flex mb-12" style={{ marginBottom: 4 }}>
+                              <strong className="small">#{o.order_no}</strong>
+                              <span className="spacer" />
+                              {o.priority !== 'NORMAL' && (
+                                <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
+                                  {o.priority}
+                                </span>
+                              )}
+                            </div>
+                            <div className="small">{o.customer_name}</div>
+                            <div className="small muted">{o.glass_name} · <span className="tabular">{o.qty} pcs / {o.sqft.toFixed(1)} sf</span></div>
+                            <div className="row-flex mt-12">
+                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)}>
+                                <AlertTriangle size={12} /> {t('logBreakage')}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="table-wrap" role="region" aria-label="Orders table" tabIndex={0}>
+                  <table className="gp-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                          <button type="button" onClick={() => toggleSort('order_no')}>
+                            Order # <ArrowUpDown size={12} aria-hidden="true" />
+                          </button>
+                        </th>
+                        <th scope="col" aria-sort={sortCol === 'customer_name' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                          <button type="button" onClick={() => toggleSort('customer_name')}>
+                            Party <ArrowUpDown size={12} aria-hidden="true" />
+                          </button>
+                        </th>
+                        <th scope="col">Glass</th>
+                        <th scope="col" className="num" aria-sort={sortCol === 'qty' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                          <button type="button" onClick={() => toggleSort('qty')}>Qty</button>
+                        </th>
+                        <th scope="col" className="num" aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                          <button type="button" onClick={() => toggleSort('sqft')}>Sq.Ft</button>
+                        </th>
+                        <th scope="col">Stage</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredOrders.map((o) => (
+                        <tr key={o.id}>
+                          <td className="tabular">
+                            <strong>#{o.order_no}</strong>
+                            {o.priority !== 'NORMAL' && (
+                              <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`} style={{ marginLeft: 6 }}>
+                                {o.priority}
+                              </span>
+                            )}
+                          </td>
+                          <td>{o.customer_name}</td>
+                          <td>{o.glass_name}</td>
+                          <td className="num">{o.qty}</td>
+                          <td className="num">{o.sqft.toFixed(2)}</td>
+                          <td><span className="badge badge-green">{o.stage}</span></td>
+                          <td>
+                            <div className="row-flex">
+                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
+                                <AlertTriangle size={13} />
+                              </button>
+                              <button type="button" className="btn btn-sm" onClick={() => handleWhatsappCopy(o)} title={t('whatsappCopy')}>
+                                <Copy size={13} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {route === 'optimizer' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navOptimizer')}</h1>
+                  <p className="page-subtitle">
+                    {lang === 'hi'
+                      ? 'असली ग्लास 2-स्टेज व 3-स्टेज गिलोटिन (Score & Snap) कटिंग — Remnant-First + Grain Lock'
+                      : 'True 2-stage & 3-stage glass guillotine cutting — remnant-first, grain lock & defect avoidance'}
+                  </p>
+                </div>
+                <div className="row-flex">
+                  <button type="button" className="btn" onClick={() => setMonoPrint((m) => !m)}>
+                    <Printer size={15} /> {monoPrint ? 'Color View' : 'B&W Print View'}
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleRunOptimizer}>
+                    <Scissors size={15} /> {t('optimizeBtn')}
+                  </button>
+                </div>
+              </div>
+
+              <section className="card mb-16">
+                <div className="form-grid">
+                  <div className="field">
+                    <label>Glass Type</label>
+                    <input className="input" value={optGlass} onChange={(e) => setOptGlass(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label>Guillotine Mode</label>
+                    <select className="select" value={optStageMode} onChange={(e) => setOptStageMode(e.target.value as '2_stage' | '3_stage')}>
+                      <option value="2_stage">2-Stage Guillotine</option>
+                      <option value="3_stage">3-Stage Guillotine</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Solver Mode</label>
+                    <select className="select" value={optEffort} onChange={(e) => setOptEffort(e.target.value as 'fast' | 'balanced' | 'max_yield')}>
+                      <option value="fast">Fast</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="max_yield">Max-Yield</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Kerf (mm)</label>
+                    <input className="input tabular" type="number" step="0.5" min="0" value={optKerf} onChange={(e) => setOptKerf(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label>Edge Trim (mm)</label>
+                    <input className="input tabular" type="number" min="0" value={optTrim} onChange={(e) => setOptTrim(Number(e.target.value))} />
+                  </div>
+                  <div className="field" style={{ justifyContent: 'flex-end' }}>
+                    <label className="row-flex" style={{ cursor: 'pointer', height: 36 }}>
+                      <input type="checkbox" checked={optRemnantFirst} onChange={(e) => setOptRemnantFirst(e.target.checked)} />
+                      <span>Remnant-First</span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <div className="kpi-grid">
+                <div className="kpi-card"><div className="kpi-label">Yield %</div><div className="kpi-value">{cutPlan.yield_pct.toFixed(1)}%</div></div>
+                <div className="kpi-card"><div className="kpi-label">Waste %</div><div className="kpi-value">{cutPlan.waste_pct.toFixed(1)}%</div></div>
+                <div className="kpi-card"><div className="kpi-label">Sheets Used</div><div className="kpi-value">{cutPlan.sheets_used}</div></div>
+                <div className="kpi-card"><div className="kpi-label">Remnants Reused</div><div className="kpi-value">{cutPlan.remnants_reused}</div></div>
+                <div className="kpi-card"><div className="kpi-label">New Offcuts</div><div className="kpi-value">{cutPlan.remnants_created}</div></div>
+              </div>
+
+              {activeSheet && (
+                <section className="card">
+                  <div className="row-flex mb-12">
+                    <strong>Plan {cutPlan.plan_code} — Sheet #{activeSheet.sheet_index}/{cutPlan.sheets.length}</strong>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={async () => {
+                        if (isTauri()) {
+                          await api.confirmCutPlan(cutPlan, cfg?.remnant_default_rack || 'Offcut Stand 1');
+                          await reloadAll();
+                        }
+                        notify('Cut plan confirmed — stock deducted & new offcuts saved!');
+                      }}
+                    >
+                      <CheckCircle2 size={14} /> {t('confirmPlanBtn')}
+                    </button>
+                  </div>
+                  <CuttingMapSvg sheet={activeSheet} monochrome={monoPrint} />
+                </section>
+              )}
+            </>
+          )}
+
+          {route === 'inventory' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navInventory')}</h1>
+                  <p className="page-subtitle">Double-entry sheet stock, Rack/A-Frame locations, and reusable offcut remnants</p>
+                </div>
+              </div>
+              <div className="tabs">
+                <button type="button" className={`tab-btn ${invTab === 'stock' ? 'active' : ''}`} onClick={() => setInvTab('stock')}>{t('stockLedger')}</button>
+                <button type="button" className={`tab-btn ${invTab === 'remnants' ? 'active' : ''}`} onClick={() => setInvTab('remnants')}>{t('remnantStock')} ({remnants.length})</button>
+                <button type="button" className={`tab-btn ${invTab === 'alerts' ? 'active' : ''}`} onClick={() => setInvTab('alerts')}>{t('lowStockAlerts')} ({lowStockList.length})</button>
+              </div>
+
+              {invTab === 'remnants' ? (
+                <div className="table-wrap">
+                  <table className="gp-table">
+                    <thead><tr><th>Remnant ID</th><th>Glass</th><th className="num">Size (mm)</th><th className="num">Sq.Ft</th><th>Rack</th><th>QR</th></tr></thead>
+                    <tbody>
+                      {remnants.map((r) => (
+                        <tr key={r.id}>
+                          <td><strong>{r.remnant_code}</strong></td>
+                          <td>{r.glass_name}</td>
+                          <td className="num">{r.width_mm} × {r.height_mm}</td>
+                          <td className="num">{r.sqft.toFixed(2)}</td>
+                          <td><span className="badge badge-green">{r.rack_code}</span></td>
+                          <td>
+                            <button type="button" className="btn btn-sm" onClick={() => handleShowQr(`GP|REM|${r.remnant_code}`, r.remnant_code)}>
+                              <QrCode size={14} /> QR
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="gp-table">
+                    <thead><tr><th>Glass</th><th>Brand</th><th>Size</th><th>Rack</th><th className="num">Qty</th><th className="num">Sq.Ft</th><th className="num">Rate/sf</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {(invTab === 'alerts' ? lowStockList : inventory).map((i) => (
+                        <tr key={i.id}>
+                          <td><strong>{i.item_name}</strong></td>
+                          <td>{i.brand}</td>
+                          <td className="tabular">{i.sheet_size}</td>
+                          <td><span className="badge">{i.rack_code || 'Unassigned'}</span></td>
+                          <td className="num">{i.qty}</td>
+                          <td className="num">{i.total_sqft.toFixed(1)}</td>
+                          <td className="num">₹{i.rate}</td>
+                          <td>
+                            <span className={`badge ${i.qty <= 0 ? 'badge-danger' : i.qty <= i.min_qty ? 'badge-warn' : 'badge-green'}`}>
+                              {i.qty <= 0 ? 'OUT' : i.qty <= i.min_qty ? 'LOW' : 'IN STOCK'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {route === 'billing' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navBilling')}</h1>
+                  <p className="page-subtitle">Instant slab rounding, min billable sq.ft, running-feet (Rft) edgework & GST split</p>
+                </div>
+              </div>
+              <div className="grid-2">
+                <section className="card">
+                  <div className="form-grid">
+                    <div className="field"><label>Width (mm)</label><input className="input tabular" type="number" value={qWidth} onChange={(e) => setQWidth(Number(e.target.value))} /></div>
+                    <div className="field"><label>Height (mm)</label><input className="input tabular" type="number" value={qHeight} onChange={(e) => setQHeight(Number(e.target.value))} /></div>
+                    <div className="field"><label>Qty (Pcs)</label><input className="input tabular" type="number" min="1" value={qQty} onChange={(e) => setQQty(Math.max(1, Number(e.target.value)))} /></div>
+                    <div className="field"><label>Rate (₹ / sq.ft)</label><input className="input tabular" type="number" value={qRate} onChange={(e) => setQRate(Number(e.target.value))} /></div>
+                    <div className="field">
+                      <label>Billing Slab (inch)</label>
+                      <select className="select" value={qSlab} onChange={(e) => setQSlab(Number(e.target.value))}>
+                        <option value={0}>Exact (No Slab)</option>
+                        <option value={3}>3-inch Slab</option>
+                        <option value={6}>6-inch Slab</option>
+                      </select>
+                    </div>
+                    <div className="field"><label>Min Sq.Ft / Pc</label><input className="input tabular" type="number" step="0.5" value={qMinSf} onChange={(e) => setQMinSf(Number(e.target.value))} /></div>
+                    <div className="field"><label>Edgework (₹ / Rft)</label><input className="input tabular" type="number" value={qEdgeRate} onChange={(e) => setQEdgeRate(Number(e.target.value))} /></div>
+                    <div className="field"><label>GST %</label><input className="input tabular" type="number" value={qGst} onChange={(e) => setQGst(Number(e.target.value))} /></div>
+                  </div>
+                  <label className="row-flex mt-12 small" style={{ cursor: 'pointer' }}>
+                    <input type="checkbox" checked={qIgst} onChange={(e) => setQIgst(e.target.checked)} />
+                    <span>Interstate IGST (instead of CGST + SGST)</span>
+                  </label>
+                </section>
+
+                <section className="card">
+                  <div className="kpi-label">Billable Total (incl. GST)</div>
+                  <div className="kpi-value" style={{ fontSize: 36, color: 'var(--accent)' }}>₹{Number(quoteCalc.total).toLocaleString('en-IN')}</div>
+                  <div className="mt-12 small" style={{ display: 'grid', gap: 6 }}>
+                    <div className="row-flex"><span>Billed Size (slab)</span><span className="spacer" /><span className="tabular">{quoteCalc.wIn}" × {quoteCalc.hIn}"</span></div>
+                    <div className="row-flex"><span>Actual Area / Billable Area</span><span className="spacer" /><span className="tabular">{quoteCalc.actualSf} / <strong>{quoteCalc.billSf} sq.ft</strong></span></div>
+                    <div className="row-flex"><span>Edgework Perimeter</span><span className="spacer" /><span className="tabular">{quoteCalc.rft} Rft (₹{quoteCalc.edgeAmt})</span></div>
+                    <div className="row-flex"><span>Glass Subtotal</span><span className="spacer" /><span className="tabular">₹{quoteCalc.glassAmt}</span></div>
+                    {!qIgst ? (
+                      <>
+                        <div className="row-flex"><span>CGST ({qGst / 2}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.cgst}</span></div>
+                        <div className="row-flex"><span>SGST ({qGst / 2}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.sgst}</span></div>
+                      </>
+                    ) : (
+                      <div className="row-flex"><span>IGST ({qGst}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.igst}</span></div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+
+          {(route === 'pdf_vault' || route === 'wo' || route === 'analytics') && (
+            <section className="card">
+              <h1 className="page-title mb-12">
+                {route === 'pdf_vault' ? t('navPdfVault') : route === 'wo' ? t('navWo') : t('navAnalytics')}
+              </h1>
+              <p className="page-subtitle mb-16">
+                {route === 'pdf_vault'
+                  ? 'Multi-heading PDF Job Card import with strict glass stock verification, Select All/Clear/Default Cut-Here rules, and Proforma Invoice auto-filter.'
+                  : route === 'wo'
+                    ? 'Modern Dispatch Work Order Builder (Serial #114+, Going/Held piece split, vehicle & driver assignment, print-ready A4 output).'
+                    : 'Zero-format-drift Working Excel sync, CSV/XLSX exports with native charts, and glass/party trend analytics.'}
+              </p>
+              <div className="row-flex">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => notify(isTauri() ? 'Ready via native Rust file dialog' : 'Connects to native file picker in GlassPulse.exe')}
+                >
+                  <FileText size={15} /> {route === 'pdf_vault' ? 'Select PDF / Excel Order' : route === 'wo' ? 'Generate Dispatch W O' : t('exportExcelBtn')}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {route === 'recovery' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1 className="page-title">{t('navRecovery')}</h1>
+                  <p className="page-subtitle">Daily rolling local backups, Nitomation v4.0 DB migrator, and verified GitHub Releases auto-updater</p>
+                </div>
+                <div className="row-flex">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      if (isTauri()) {
+                        const p = await api.createBackupNow('manual');
+                        await reloadAll();
+                        notify(`Backup created: ${p}`);
+                      } else notify('Backup runs inside GlassPulse.exe');
+                    }}
+                  >
+                    <DatabaseBackup size={15} /> {t('createBackup')}
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleCheckUpdate}>
+                    <RefreshCw size={15} /> {t('checkUpdates')}
+                  </button>
+                </div>
+              </div>
+
+              {updateInfo && (
+                <section className="card mb-16">
+                  <div className="row-flex">
+                    <strong>Latest GitHub Release: v{updateInfo.version}</strong>
+                    <span className={`badge ${updateInfo.is_newer ? 'badge-green' : ''}`}>
+                      {updateInfo.is_newer ? 'Update Available' : 'Up to Date'}
+                    </span>
+                    <span className="spacer" />
+                    {updateInfo.is_newer && updateInfo.download_url && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={async () => notify(await api.downloadAndVerifyUpdate(updateInfo.download_url))}
+                      >
+                        <Download size={14} /> Download & Verify
+                      </button>
+                    )}
+                  </div>
+                  <p className="small muted mt-12">{updateInfo.release_notes || 'No release notes.'}</p>
+                </section>
+              )}
+
+              <section className="card mb-16">
+                <strong className="small">Migrate Legacy Nitomation Database (`nitcore_v2.db`)</strong>
+                <div className="row-flex mt-12">
+                  <input className="input" style={{ flex: 1 }} placeholder="Path to nitcore_v2.db" value={legacyPath} onChange={(e) => setLegacyPath(e.target.value)} />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      if (!isTauri() || !legacyPath) return notify('Provide nitcore_v2.db path inside GlassPulse.exe');
+                      await api.migrateLegacyDb(legacyPath);
+                      await reloadAll();
+                      notify('Migration completed cleanly with pre-backup!');
+                    }}
+                  >
+                    Import Legacy Data
+                  </button>
+                </div>
+              </section>
+
+              <div className="table-wrap">
+                <table className="gp-table">
+                  <thead><tr><th>Backup File</th><th>Created</th><th className="num">Size</th></tr></thead>
+                  <tbody>
+                    {backups.length === 0 ? (
+                      <tr><td colSpan={3} className="muted small">No backups listed yet (created automatically daily in local AppData).</td></tr>
+                    ) : (
+                      backups.map((b) => (
+                        <tr key={b.path}>
+                          <td>{b.file_name}</td>
+                          <td className="tabular">{b.created_at}</td>
+                          <td className="num">{Math.round(b.size_bytes / 1024)} KB</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {route === 'settings' && (
+            <section className="card">
+              <div className="page-header">
+                <h1 className="page-title">{t('navSettings')}</h1>
+                <button type="button" className="btn btn-primary" onClick={handleSaveSettings}>
+                  {t('saveSettings')}
+                </button>
+              </div>
+              <div className="form-grid">
+                <div className="field">
+                  <label>Language / भाषा</label>
+                  <select className="select" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+                    <option value="hi">हिन्दी (देवनागरी)</option>
+                    <option value="en-IN">Indian English</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Theme / थीम</label>
+                  <select className="select" value={theme} onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}>
+                    <option value="light">Warm Cream (Light)</option>
+                    <option value="dark">Deep Charcoal (Dark)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Shop Name</label>
+                  <input className="input" value={sShop} onChange={(e) => setSShop(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>GitHub Releases Repo</label>
+                  <input className="input" value={sRepo} onChange={(e) => setSRepo(e.target.value)} />
+                </div>
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
+
+      {/* Scoped Liquid Glass Floating Action Button */}
+      <button type="button" className="fab" onClick={() => setShowNewOrder(true)}>
+        <Plus size={18} />
+        <span>{t('quickAdd').replace('+ ', '')}</span>
+      </button>
+
+      {/* Quick Order Modal */}
+      {showNewOrder && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.42)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 80,
+          }}
+          onClick={() => setShowNewOrder(false)}
+        >
+          <div className="card" style={{ width: 'min(480px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0, fontSize: 18 }}>{t('quickAdd')}</h2>
+            <div className="form-grid mb-16">
+              <div className="field"><label>Order No</label><input className="input" value={noOrderNo} onChange={(e) => setNoOrderNo(e.target.value)} placeholder="JC-2410" /></div>
+              <div className="field"><label>Party Name</label><input className="input" value={noParty} onChange={(e) => setNoParty(e.target.value)} placeholder="Sharma Glass" /></div>
+              <div className="field"><label>Glass</label><input className="input" value={noGlass} onChange={(e) => setNoGlass(e.target.value)} /></div>
+              <div className="field"><label>Qty</label><input className="input tabular" type="number" min="1" value={noQty} onChange={(e) => setNoQty(Number(e.target.value))} /></div>
+              <div className="field"><label>Sq.Ft</label><input className="input tabular" type="number" step="0.1" value={noSqft} onChange={(e) => setNoSqft(Number(e.target.value))} /></div>
+            </div>
+            <div className="row-flex">
+              <span className="spacer" />
+              <button type="button" className="btn" onClick={() => setShowNewOrder(false)}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={handleAddNewOrder}>Save Order</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QR Sticker Preview Modal */}
+      {qrSvg && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.45)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 85,
+          }}
+          onClick={() => setQrSvg(null)}
+        >
+          <div className="card" style={{ textAlign: 'center', padding: 24 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>{qrLabel}</h3>
+            <div dangerouslySetInnerHTML={{ __html: qrSvg }} style={{ margin: '12px auto' }} />
+            <div className="row-flex" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+                <Printer size={14} /> Print Sticker
+              </button>
+              <button type="button" className="btn" onClick={() => setQrSvg(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}

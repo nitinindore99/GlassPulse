@@ -1,0 +1,540 @@
+use glasspulse_core::automation::{parse_barcode, parse_quick_command, scan_watch_folder, BarcodePayload, DetectedWatchFile, QuickCalcCommand};
+use glasspulse_core::billing::{
+    compute_quote, export_cut_plan_pdf, export_inventory_xlsx, export_orders_csv, export_orders_xlsx,
+    format_whatsapp_order_summary, QuoteLineInput, QuoteSummary,
+};
+use glasspulse_core::catalog::{default_glass_catalog, mm_to_inch_sut, BillingRule, GlassCatalogEntry};
+use glasspulse_core::config::AppConfig;
+use glasspulse_core::db::{
+    AuditLogEntry, BackupInfo, BreakageLog, Customer, DashboardKpis, GlassPulseDb, GlobalSearchHit,
+    InventoryItem, NewOrderInput, NotificationItem, Order, PartyRateCard, PdfVaultItem, Rack,
+    Remnant, StockMovement,
+};
+use glasspulse_core::integrations::{
+    build_mobile_sync_snapshot, is_newer_version, validate_update_zip_bytes, ReleaseInfo,
+};
+use glasspulse_core::migration::{migrate_from_nitomation_db, MigrationSummary};
+use glasspulse_core::optimizer::{
+    confirm_cut_plan, optimize_cut_plan, undo_cut_plan, CutPieceRequest, CutPlanResult,
+    OptimizerSettings, StockSheetOption,
+};
+use glasspulse_core::parser::{extract_pdf_text, parse_excel_non_locking, parse_order_text, ParsedDocument, ParsedExcelWorkbook};
+use glasspulse_core::wms::{compute_low_stock_alerts, compute_rack_utilization, generate_qr_svg, LowStockAlert, RackUtilization};
+use glasspulse_core::{PRODUCT_NAME, PRODUCT_VERSION};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::State;
+
+pub struct AppState {
+    pub db: Mutex<GlassPulseDb>,
+    pub cfg: Mutex<AppConfig>,
+    pub config_path: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+fn map_err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+pub struct AppMeta {
+    pub name: String,
+    pub version: String,
+    pub data_dir: String,
+    pub db_path: String,
+}
+
+#[tauri::command]
+pub fn get_app_meta(state: State<'_, AppState>) -> Result<AppMeta, String> {
+    let db = state.db.lock().map_err(map_err)?;
+    Ok(AppMeta {
+        name: PRODUCT_NAME.into(),
+        version: PRODUCT_VERSION.into(),
+        data_dir: state.data_dir.to_string_lossy().into_owned(),
+        db_path: db.path().to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    Ok(state.cfg.lock().map_err(map_err)?.clone())
+}
+
+#[tauri::command]
+pub fn save_config(state: State<'_, AppState>, cfg: AppConfig) -> Result<(), String> {
+    cfg.save_atomic(&state.config_path).map_err(map_err)?;
+    *state.cfg.lock().map_err(map_err)? = cfg;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_glass_catalog() -> Vec<GlassCatalogEntry> {
+    default_glass_catalog()
+}
+
+#[tauri::command]
+pub fn convert_unit_mm_to_suth(mm: f64) -> String {
+    mm_to_inch_sut(mm)
+}
+
+#[tauri::command]
+pub fn get_dashboard_kpis(state: State<'_, AppState>) -> Result<DashboardKpis, String> {
+    state.db.lock().map_err(map_err)?.dashboard_kpis().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_orders(
+    state: State<'_, AppState>,
+    include_closed: bool,
+    include_pieces: bool,
+) -> Result<Vec<Order>, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_orders(include_closed, include_pieces)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn add_order(state: State<'_, AppState>, input: NewOrderInput) -> Result<i64, String> {
+    state.db.lock().map_err(map_err)?.add_order(&input).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_orders_stage(
+    state: State<'_, AppState>,
+    order_ids: Vec<i64>,
+    new_stage: String,
+    sync_pieces: bool,
+    remarks: String,
+) -> Result<usize, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .update_orders_stage(&order_ids, &new_stage, sync_pieces, &remarks)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_orders(state: State<'_, AppState>, order_ids: Vec<i64>) -> Result<usize, String> {
+    state.db.lock().map_err(map_err)?.delete_orders(&order_ids).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn log_breakage_and_remake(
+    state: State<'_, AppState>,
+    order_id: i64,
+    piece_id: Option<i64>,
+    width_mm: f64,
+    height_mm: f64,
+    qty: i64,
+    reason: String,
+    create_remake_order: bool,
+) -> Result<(i64, Option<i64>), String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .log_breakage_and_remake(order_id, piece_id, width_mm, height_mm, qty, &reason, create_remake_order)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_breakage_logs(state: State<'_, AppState>, limit: i64) -> Result<Vec<BreakageLog>, String> {
+    state.db.lock().map_err(map_err)?.list_breakage_logs(limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_inventory(state: State<'_, AppState>) -> Result<Vec<InventoryItem>, String> {
+    state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_inventory_item(state: State<'_, AppState>, item: InventoryItem) -> Result<i64, String> {
+    state.db.lock().map_err(map_err)?.upsert_inventory_item(&item).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn adjust_inventory(
+    state: State<'_, AppState>,
+    item_id: i64,
+    delta: i64,
+    reason: String,
+    reference: String,
+    notes: String,
+) -> Result<i64, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .adjust_inventory(item_id, delta, &reason, &reference, &notes)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_stock_movements(state: State<'_, AppState>, limit: i64) -> Result<Vec<StockMovement>, String> {
+    state.db.lock().map_err(map_err)?.list_stock_movements(limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_racks(state: State<'_, AppState>) -> Result<Vec<Rack>, String> {
+    state.db.lock().map_err(map_err)?.list_racks().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_rack(state: State<'_, AppState>, rack: Rack) -> Result<i64, String> {
+    state.db.lock().map_err(map_err)?.upsert_rack(&rack).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_rack_utilization(state: State<'_, AppState>) -> Result<Vec<RackUtilization>, String> {
+    let db = state.db.lock().map_err(map_err)?;
+    let racks = db.list_racks().map_err(map_err)?;
+    let inv = db.list_inventory().map_err(map_err)?;
+    let rems = db.list_remnants(true).map_err(map_err)?;
+    Ok(compute_rack_utilization(&racks, &inv, &rems))
+}
+
+#[tauri::command]
+pub fn get_low_stock_alerts(state: State<'_, AppState>) -> Result<Vec<LowStockAlert>, String> {
+    let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
+    Ok(compute_low_stock_alerts(&inv))
+}
+
+#[tauri::command]
+pub fn list_remnants(state: State<'_, AppState>, available_only: bool) -> Result<Vec<Remnant>, String> {
+    state.db.lock().map_err(map_err)?.list_remnants(available_only).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn add_remnant(
+    state: State<'_, AppState>,
+    glass_name: String,
+    thickness_mm: f64,
+    batch_code: String,
+    width_mm: f64,
+    height_mm: f64,
+    rack_code: String,
+    notes: String,
+) -> Result<Remnant, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .add_remnant(&glass_name, thickness_mm, &batch_code, width_mm, height_mm, &rack_code, None, &notes)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_remnant_status(state: State<'_, AppState>, id: i64, status: String) -> Result<(), String> {
+    state.db.lock().map_err(map_err)?.set_remnant_status(id, &status).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn run_2d_optimizer(
+    state: State<'_, AppState>,
+    glass_name: String,
+    thickness_mm: f64,
+    requests: Vec<CutPieceRequest>,
+    stock_sheets: Vec<StockSheetOption>,
+    settings: OptimizerSettings,
+) -> Result<CutPlanResult, String> {
+    let remnants = state.db.lock().map_err(map_err)?.list_remnants(true).map_err(map_err)?;
+    optimize_cut_plan(&glass_name, thickness_mm, &requests, &stock_sheets, &remnants, &settings)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn confirm_2d_cut_plan(
+    state: State<'_, AppState>,
+    plan: CutPlanResult,
+    remnant_rack: String,
+) -> Result<i64, String> {
+    let mut db = state.db.lock().map_err(map_err)?;
+    confirm_cut_plan(&mut db, &plan, &remnant_rack).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn undo_2d_cut_plan(state: State<'_, AppState>, plan_id: i64) -> Result<(), String> {
+    let mut db = state.db.lock().map_err(map_err)?;
+    undo_cut_plan(&mut db, plan_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_customers(state: State<'_, AppState>) -> Result<Vec<Customer>, String> {
+    state.db.lock().map_err(map_err)?.list_customers().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_customer(
+    state: State<'_, AppState>,
+    name: String,
+    phone: String,
+    gstin: String,
+    address: String,
+    is_vip: bool,
+    notes: String,
+) -> Result<i64, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .upsert_customer(&name, &phone, &gstin, &address, is_vip, &notes)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_rate_cards(
+    state: State<'_, AppState>,
+    customer_name: Option<String>,
+) -> Result<Vec<PartyRateCard>, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_rate_cards(customer_name.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_rate_card(
+    state: State<'_, AppState>,
+    customer_name: String,
+    glass_name: String,
+    rate_per_sqft: f64,
+    edgework_rate_rft: f64,
+) -> Result<(), String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .upsert_rate_card(&customer_name, &glass_name, rate_per_sqft, edgework_rate_rft)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn compute_quote_summary(
+    lines: Vec<QuoteLineInput>,
+    rule: BillingRule,
+    transport_charge: f64,
+) -> QuoteSummary {
+    compute_quote(&lines, &rule, transport_charge)
+}
+
+#[tauri::command]
+pub fn list_pdf_vault(state: State<'_, AppState>, query: String, limit: i64) -> Result<Vec<PdfVaultItem>, String> {
+    state.db.lock().map_err(map_err)?.list_pdf_vault(&query, limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn parse_pdf_file(
+    state: State<'_, AppState>,
+    path: String,
+    manual_mode: bool,
+) -> Result<ParsedDocument, String> {
+    let p = PathBuf::from(&path);
+    let txt = extract_pdf_text(&p).map_err(map_err)?;
+    let cfg = state.cfg.lock().map_err(map_err)?.clone();
+    let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    Ok(parse_order_text(
+        &txt,
+        fname,
+        manual_mode,
+        &cfg.always_cut_here_keywords,
+        &cfg.self_cut_exclusions,
+        cfg.apply_exclusions_to_all_firms,
+        &inv,
+    ))
+}
+
+#[tauri::command]
+pub fn parse_excel_file(path: String) -> Result<ParsedExcelWorkbook, String> {
+    parse_excel_non_locking(&PathBuf::from(path)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_orders_csv_cmd(state: State<'_, AppState>, dest: String, include_closed: bool) -> Result<(), String> {
+    let orders = state.db.lock().map_err(map_err)?.list_orders(include_closed, false).map_err(map_err)?;
+    export_orders_csv(&orders, &PathBuf::from(dest)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_orders_xlsx_cmd(state: State<'_, AppState>, dest: String, include_closed: bool) -> Result<(), String> {
+    let orders = state.db.lock().map_err(map_err)?.list_orders(include_closed, false).map_err(map_err)?;
+    export_orders_xlsx(&orders, &PathBuf::from(dest)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_inventory_xlsx_cmd(state: State<'_, AppState>, dest: String) -> Result<(), String> {
+    let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
+    export_inventory_xlsx(&inv, &PathBuf::from(dest)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_cut_plan_pdf_cmd(plan: CutPlanResult, dest: String) -> Result<(), String> {
+    export_cut_plan_pdf(&plan, &PathBuf::from(dest)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn generate_qr_sticker_svg(payload: String, size_px: u32) -> Result<String, String> {
+    generate_qr_svg(&payload, size_px).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn quick_command_parse(raw: String) -> Option<QuickCalcCommand> {
+    parse_quick_command(&raw)
+}
+
+#[tauri::command]
+pub fn decode_barcode(raw: String) -> BarcodePayload {
+    parse_barcode(&raw)
+}
+
+#[tauri::command]
+pub fn whatsapp_order_text(state: State<'_, AppState>, order: Order) -> Result<String, String> {
+    let shop = state.cfg.lock().map_err(map_err)?.shop_name.clone();
+    Ok(format_whatsapp_order_summary(&order, &shop))
+}
+
+#[tauri::command]
+pub fn global_search(state: State<'_, AppState>, query: String, limit: i64) -> Result<Vec<GlobalSearchHit>, String> {
+    state.db.lock().map_err(map_err)?.global_search(&query, limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_notifications(state: State<'_, AppState>, limit: i64) -> Result<Vec<NotificationItem>, String> {
+    state.db.lock().map_err(map_err)?.list_notifications(limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn mark_notifications_read(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.lock().map_err(map_err)?.mark_all_notifications_read().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
+    state.db.lock().map_err(map_err)?.list_backups().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_backup_now(state: State<'_, AppState>, tag: String) -> Result<String, String> {
+    let p = state.db.lock().map_err(map_err)?.create_backup(&tag).map_err(map_err)?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn restore_backup_file(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .restore_backup(&PathBuf::from(path))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn db_integrity_check(state: State<'_, AppState>) -> Result<String, String> {
+    state.db.lock().map_err(map_err)?.integrity_check().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_audit_logs(state: State<'_, AppState>, limit: i64) -> Result<Vec<AuditLogEntry>, String> {
+    state.db.lock().map_err(map_err)?.list_audit_logs(limit).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn migrate_legacy_nitomation_db(
+    state: State<'_, AppState>,
+    legacy_db_path: String,
+) -> Result<MigrationSummary, String> {
+    let mut db = state.db.lock().map_err(map_err)?;
+    migrate_from_nitomation_db(&mut db, &PathBuf::from(legacy_db_path)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn scan_local_watch_folder(folder: String) -> Result<Vec<DetectedWatchFile>, String> {
+    scan_watch_folder(&PathBuf::from(folder)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn build_mobile_sync_json(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let db = state.db.lock().map_err(map_err)?;
+    build_mobile_sync_snapshot(&db).map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn check_github_update(state: State<'_, AppState>) -> Result<ReleaseInfo, String> {
+    let repo = state.cfg.lock().map_err(map_err)?.github_repo.clone();
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
+    let client = reqwest::Client::builder()
+        .user_agent("GlassPulse-Updater/2.0")
+        .build()
+        .map_err(map_err)?;
+    let resp = client.get(&url).send().await.map_err(map_err)?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned status {}", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await.map_err(map_err)?;
+    let tag = val["tag_name"].as_str().unwrap_or("v2.0.0").to_string();
+    let notes = val["body"].as_str().unwrap_or("").to_string();
+    let published = val["published_at"].as_str().unwrap_or("").to_string();
+
+    let mut asset_name = String::new();
+    let mut download_url = String::new();
+    let mut asset_size = 0u64;
+    if let Some(arr) = val["assets"].as_array() {
+        for a in arr {
+            let nm = a["name"].as_str().unwrap_or("");
+            if nm.eq_ignore_ascii_case("GlassPulse-Portable.zip")
+                || nm.eq_ignore_ascii_case("GlassPulse.exe")
+            {
+                asset_name = nm.to_string();
+                download_url = a["browser_download_url"].as_str().unwrap_or("").to_string();
+                asset_size = a["size"].as_u64().unwrap_or(0);
+                if nm.to_lowercase().ends_with(".zip") {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(ReleaseInfo {
+        is_newer: is_newer_version(&tag, PRODUCT_VERSION),
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        tag_name: tag,
+        release_notes: notes,
+        published_at: published,
+        asset_name,
+        download_url,
+        asset_size_bytes: asset_size,
+    })
+}
+
+#[tauri::command]
+pub async fn download_and_verify_update(download_url: String) -> Result<String, String> {
+    if !download_url.starts_with("https://github.com/")
+        && !download_url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err("Untrusted download URL rejected".into());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("GlassPulse-Updater/2.0")
+        .build()
+        .map_err(map_err)?;
+    let bytes = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(map_err)?
+        .bytes()
+        .await
+        .map_err(map_err)?;
+    let sha = validate_update_zip_bytes(&bytes).map_err(map_err)?;
+    let dst = std::env::temp_dir().join("GlassPulse-Update-Verified.zip");
+    std::fs::write(&dst, &bytes).map_err(map_err)?;
+    Ok(format!("Verified genuine GlassPulse.exe (SHA-256: {}) saved to {}", &sha[..16], dst.display()))
+}
