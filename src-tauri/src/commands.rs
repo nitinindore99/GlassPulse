@@ -1,14 +1,20 @@
-use glasspulse_core::automation::{parse_barcode, parse_quick_command, scan_watch_folder, BarcodePayload, DetectedWatchFile, QuickCalcCommand};
+use glasspulse_core::automation::{
+    backup_pdf_to_vault_dir, parse_barcode, parse_quick_command, scan_watch_folder,
+    AutoCaptureResult, BarcodePayload, CapturedPdfItem, DetectedWatchFile, QuickCalcCommand,
+};
 use glasspulse_core::billing::{
     compute_quote, export_cut_plan_pdf, export_inventory_xlsx, export_orders_csv, export_orders_xlsx,
     export_work_order_pdf, format_whatsapp_order_summary, QuoteLineInput, QuoteSummary,
 };
-use glasspulse_core::catalog::{canonical_stage, default_glass_catalog, mm_to_inch_sut, BillingRule, GlassCatalogEntry, STAGE_DISPATCHED, STAGE_PENDING_CUTTING};
+use glasspulse_core::catalog::{
+    canonical_stage, default_glass_catalog, match_glass_to_master, mm_to_inch_sut, BillingRule,
+    GlassCatalogEntry, MasterGlassMatch, STAGE_DISPATCHED, STAGE_PENDING_CUTTING,
+};
 use glasspulse_core::config::AppConfig;
 use glasspulse_core::db::{
     AuditLogEntry, BackupInfo, BreakageLog, Customer, DashboardKpis, ExcelImportSummary, GlassPulseDb,
-    GlobalSearchHit, InventoryItem, NewOrderInput, NotificationItem, Order, PartyRateCard, PdfVaultItem,
-    Rack, Remnant, StockMovement, UpdateOrderInput, WorkOrder,
+    GlobalSearchHit, InventoryItem, NewOrderInput, NewPieceInput, NotificationItem, Order, PartyRateCard,
+    PdfVaultItem, Rack, Remnant, StockMovement, UpdateOrderInput, WorkOrder,
 };
 use glasspulse_core::security::file_sha256;
 use glasspulse_core::integrations::{
@@ -23,6 +29,7 @@ use glasspulse_core::parser::{parse_excel_non_locking, parse_pdf_file_smart, Par
 use glasspulse_core::wms::{compute_low_stock_alerts, compute_rack_utilization, generate_qr_svg, LowStockAlert, RackUtilization};
 use glasspulse_core::{PRODUCT_NAME, PRODUCT_VERSION};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::State;
@@ -32,10 +39,17 @@ pub struct AppState {
     pub cfg: Mutex<AppConfig>,
     pub config_path: PathBuf,
     pub data_dir: PathBuf,
+    pub ignored_capture_shas: Mutex<HashSet<String>>,
 }
 
 fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+#[derive(Serialize)]
+pub struct CaptureDirsInfo {
+    pub print_capture_dir: String,
+    pub backup_dir: String,
 }
 
 #[derive(Serialize)]
@@ -568,6 +582,10 @@ pub fn save_pdf_to_vault(
         .and_then(|s| s.to_str())
         .unwrap_or("order.pdf")
         .to_string();
+    let backup_root = state.data_dir.join("pdf_vault_backups");
+    let stored_path = backup_pdf_to_vault_dir(&p, &backup_root, &doc.order_no, &doc.customer_name, &sha)
+        .map(|bp| bp.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| file_path.clone());
     let pieces_count: i64 = doc.sections.iter().map(|s| s.pieces.len() as i64).sum();
     let has_sizes = pieces_count > 0;
     let sections_json = serde_json::to_string(&doc.sections).map_err(map_err)?;
@@ -577,7 +595,7 @@ pub fn save_pdf_to_vault(
         .map_err(map_err)?
         .upsert_pdf_vault(
             &sha,
-            &file_path,
+            &stored_path,
             &fname,
             &doc.order_no,
             &doc.customer_name,
@@ -740,4 +758,337 @@ pub fn create_dispatch_work_order(
         .map_err(map_err)?;
     }
     Ok(wo_id)
+}
+
+#[tauri::command]
+pub fn list_master_glass_names(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_master_glass_names()
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn match_glass_name_cmd(
+    state: State<'_, AppState>,
+    raw_name: String,
+    thickness_mm: f64,
+) -> Result<MasterGlassMatch, String> {
+    let masters = state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_master_glass_names()
+        .map_err(map_err)?;
+    Ok(match_glass_to_master(&raw_name, thickness_mm, &masters))
+}
+
+#[tauri::command]
+pub fn get_capture_dirs(state: State<'_, AppState>) -> Result<CaptureDirsInfo, String> {
+    let print_capture = state.data_dir.join("print_capture");
+    let backup_dir = state.data_dir.join("pdf_vault_backups");
+    let _ = std::fs::create_dir_all(&print_capture);
+    let _ = std::fs::create_dir_all(&backup_dir);
+    Ok(CaptureDirsInfo {
+        print_capture_dir: print_capture.to_string_lossy().into_owned(),
+        backup_dir: backup_dir.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn open_path_in_os(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(format!("Path does not exist: {}", path));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&p)
+            .spawn()
+            .map_err(map_err)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&p)
+            .spawn()
+            .map_err(map_err)?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(map_err)?;
+    }
+    Ok(())
+}
+
+/// Core non-locking auto-capture pass shared by the background watcher thread and manual Scan Now button.
+/// Scans `<data_dir>/print_capture` + every folder in `cfg.watch_folders`, filters out commercial PIs /
+/// app-generated slips, stores a permanent dated backup copy under `<data_dir>/pdf_vault_backups/YYYY-MM/`,
+/// indexes into `pdf_vault`, and optionally auto-feeds default-eligible glass sections to Pending Cutting.
+pub fn run_auto_capture_pass(
+    state: &AppState,
+    auto_feed_override: Option<bool>,
+) -> Result<AutoCaptureResult, String> {
+    let cfg = state.cfg.lock().map_err(map_err)?.clone();
+    let print_capture = state.data_dir.join("print_capture");
+    let backup_root = state.data_dir.join("pdf_vault_backups");
+    let _ = std::fs::create_dir_all(&print_capture);
+    let _ = std::fs::create_dir_all(&backup_root);
+
+    let mut folders: Vec<PathBuf> = vec![print_capture];
+    for f in &cfg.watch_folders {
+        let t = f.trim();
+        if !t.is_empty() {
+            let pb = PathBuf::from(t);
+            if !folders.iter().any(|x| x == &pb) {
+                folders.push(pb);
+            }
+        }
+    }
+
+    let auto_feed = auto_feed_override.unwrap_or(cfg.capture_auto_add);
+    let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
+    let masters = state
+        .db
+        .lock()
+        .map_err(map_err)?
+        .list_master_glass_names()
+        .map_err(map_err)?;
+
+    let mut res = AutoCaptureResult {
+        scanned_files: 0,
+        newly_captured: Vec::new(),
+        skipped_existing: 0,
+        skipped_blocked: 0,
+        errors: Vec::new(),
+    };
+
+    for folder in folders {
+        let files = match scan_watch_folder(&folder) {
+            Ok(v) => v,
+            Err(e) => {
+                res.errors.push(format!("{}: {}", folder.display(), e));
+                continue;
+            }
+        };
+        for f in files {
+            if f.kind != "PDF" {
+                continue;
+            }
+            res.scanned_files += 1;
+
+            // Fast skip if already ignored or already indexed in pdf_vault
+            let ignored = state
+                .ignored_capture_shas
+                .lock()
+                .map_err(map_err)?
+                .contains(&f.sha256);
+            if ignored {
+                res.skipped_existing += 1;
+                continue;
+            }
+            let exists = state
+                .db
+                .lock()
+                .map_err(map_err)?
+                .has_pdf_vault_sha(&f.sha256)
+                .map_err(map_err)?;
+            if exists {
+                res.skipped_existing += 1;
+                continue;
+            }
+
+            let src_path = PathBuf::from(&f.path);
+            let doc = match parse_pdf_file_smart(
+                &src_path,
+                false,
+                &cfg.always_cut_here_keywords,
+                &cfg.self_cut_exclusions,
+                cfg.apply_exclusions_to_all_firms,
+                &inv,
+            ) {
+                Ok(d) => d,
+                Err(e) => {
+                    res.errors.push(format!("{}: {}", f.file_name, e));
+                    continue;
+                }
+            };
+
+            if doc.sections.is_empty()
+                || matches!(
+                    doc.doc_type.as_str(),
+                    "BLOCKED_PI" | "APP_GENERATED" | "IMAGE_PDF"
+                )
+            {
+                if let Ok(mut set) = state.ignored_capture_shas.lock() {
+                    set.insert(f.sha256.clone());
+                }
+                res.skipped_blocked += 1;
+                continue;
+            }
+
+            // Copy permanent backup PDF into `<data_dir>/pdf_vault_backups/YYYY-MM/`
+            let backup_path = match backup_pdf_to_vault_dir(
+                &src_path,
+                &backup_root,
+                &doc.order_no,
+                &doc.customer_name,
+                &f.sha256,
+            ) {
+                Ok(bp) => bp.to_string_lossy().into_owned(),
+                Err(e) => {
+                    res.errors.push(format!("Backup {}: {}", f.file_name, e));
+                    f.path.clone()
+                }
+            };
+
+            let pieces_count: i64 = doc.sections.iter().map(|s| s.pieces.len() as i64).sum();
+            let sections_json = serde_json::to_string(&doc.sections).map_err(map_err)?;
+
+            let mut added_any = false;
+            {
+                let mut db = state.db.lock().map_err(map_err)?;
+                if auto_feed {
+                    for sec in &doc.sections {
+                        if !sec.cut_here_default {
+                            continue;
+                        }
+                        let matched = match_glass_to_master(&sec.glass_name, sec.thickness_mm, &masters);
+                        let glass_label = matched
+                            .matched_name
+                            .unwrap_or_else(|| {
+                                if !sec.normalized_label.is_empty() {
+                                    sec.normalized_label.clone()
+                                } else {
+                                    sec.glass_name.clone()
+                                }
+                            });
+                        let ord_no = if doc.order_no.is_empty() {
+                            format!("CAP-{}", &f.sha256[..6].to_uppercase())
+                        } else {
+                            doc.order_no.clone()
+                        };
+                        let cust = if doc.customer_name.is_empty() {
+                            "Auto-Captured Party".into()
+                        } else {
+                            doc.customer_name.clone()
+                        };
+                        if db
+                            .find_order_duplicate(&ord_no, &cust, &glass_label)
+                            .map_err(map_err)?
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let pieces: Vec<NewPieceInput> = sec
+                            .pieces
+                            .iter()
+                            .map(|p| NewPieceInput {
+                                sr: p.sr.clone(),
+                                height_mm: p.height_mm,
+                                width_mm: p.width_mm,
+                                qty: p.qty as i64,
+                                sqft: p.sqft,
+                                piece_type: "BL".into(),
+                                special: String::new(),
+                                polish: if p.polish.is_empty() {
+                                    sec.polish.clone()
+                                } else {
+                                    p.polish.clone()
+                                },
+                                bevel_mm: 0.0,
+                                holes: p.holes as i64,
+                                cutouts: p.cutouts as i64,
+                                frosting: false,
+                                toughening: false,
+                                remarks: p.remarks.clone(),
+                                needs_details: false,
+                            })
+                            .collect();
+                        let _ = db
+                            .add_order(&NewOrderInput {
+                                order_no: ord_no,
+                                pi_no: String::new(),
+                                customer_name: cust,
+                                glass_name: glass_label,
+                                thickness_mm: sec.thickness_mm,
+                                qty: sec.total_qty as i64,
+                                sqft: sec.total_sqft,
+                                stage: STAGE_PENDING_CUTTING.into(),
+                                priority: "NORMAL".into(),
+                                polish: sec.polish.clone(),
+                                source: "Auto Print Capture".into(),
+                                order_date: doc.order_date.clone(),
+                                farma_alert: sec.farma_alert.clone(),
+                                remarks: sec.cut_here_reason.clone(),
+                                pdf_path: backup_path.clone(),
+                                is_recut: false,
+                                parent_order_no: String::new(),
+                                pieces,
+                            })
+                            .map_err(map_err)?;
+                        added_any = true;
+                    }
+                }
+
+                db.upsert_pdf_vault(
+                    &f.sha256,
+                    &backup_path,
+                    &f.file_name,
+                    &doc.order_no,
+                    &doc.customer_name,
+                    &doc.order_date,
+                    &doc.firm,
+                    &doc.doc_type,
+                    &doc.glass_summary,
+                    doc.total_qty as i64,
+                    doc.total_sqft,
+                    pieces_count,
+                    pieces_count > 0,
+                    &sections_json,
+                    "Auto Print Capture",
+                    added_any,
+                )
+                .map_err(map_err)?;
+
+                let _ = db.insert_notification(
+                    "INFO",
+                    &format!("PDF Captured: {}", if doc.order_no.is_empty() { &f.file_name } else { &doc.order_no }),
+                    &format!(
+                        "{} · {} pcs / {:.2} sq.ft{}",
+                        doc.customer_name,
+                        doc.total_qty,
+                        doc.total_sqft,
+                        if added_any { " (Auto-fed to Cutting)" } else { " (Ready for Review)" }
+                    ),
+                );
+            }
+
+            res.newly_captured.push(CapturedPdfItem {
+                file_name: f.file_name,
+                backup_path,
+                order_no: doc.order_no,
+                customer_name: doc.customer_name,
+                total_qty: doc.total_qty,
+                total_sqft: doc.total_sqft,
+                added_to_cutting: added_any,
+            });
+        }
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn run_auto_capture_now(
+    state: State<'_, AppState>,
+    auto_feed_override: Option<bool>,
+) -> Result<AutoCaptureResult, String> {
+    run_auto_capture_pass(&state, auto_feed_override)
 }

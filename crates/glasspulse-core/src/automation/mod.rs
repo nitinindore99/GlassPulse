@@ -156,6 +156,79 @@ pub fn scan_watch_folder(folder: &Path) -> Result<Vec<DetectedWatchFile>> {
     Ok(found)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedPdfItem {
+    pub file_name: String,
+    pub backup_path: String,
+    pub order_no: String,
+    pub customer_name: String,
+    pub total_qty: u32,
+    pub total_sqft: f64,
+    pub added_to_cutting: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoCaptureResult {
+    pub scanned_files: usize,
+    pub newly_captured: Vec<CapturedPdfItem>,
+    pub skipped_existing: usize,
+    pub skipped_blocked: usize,
+    pub errors: Vec<String>,
+}
+
+fn sanitize_filename_part(s: &str, max_len: usize) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    let collapsed = trimmed
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    if collapsed.len() > max_len {
+        collapsed[..max_len].trim_end_matches('_').to_string()
+    } else {
+        collapsed
+    }
+}
+
+/// Safely copies a PDF into `<backup_root>/YYYY-MM/<order>_<party>_<sha8>.pdf` using a non-locking
+/// snapshot + atomic write so the backup copy stays searchable even if the original is deleted.
+pub fn backup_pdf_to_vault_dir(
+    src_path: &Path,
+    backup_root: &Path,
+    order_no: &str,
+    party: &str,
+    sha256: &str,
+) -> Result<std::path::PathBuf> {
+    let month_dir = backup_root.join(chrono::Local::now().format("%Y-%m").to_string());
+    fs::create_dir_all(&month_dir)?;
+    let ord_part = {
+        let p = sanitize_filename_part(order_no, 24);
+        if p.is_empty() { "ORDER".into() } else { p }
+    };
+    let party_part = {
+        let p = sanitize_filename_part(party, 28);
+        if p.is_empty() { "PDF".into() } else { p }
+    };
+    let sha8 = if sha256.len() >= 8 { &sha256[..8] } else { sha256 };
+    let dst = month_dir.join(format!("{}_{}_{}.pdf", ord_part, party_part, sha8));
+    if !dst.exists() {
+        let snap = crate::security::snapshot_for_read(src_path, ".pdf")?;
+        let bytes = fs::read(&snap)?;
+        crate::security::atomic_write_bytes(&dst, &bytes)?;
+    }
+    Ok(dst)
+}
+
 /// Create daily rolling backup if today's auto backup doesn't exist yet.
 pub fn ensure_daily_backup(db: &GlassPulseDb, keep: usize) -> Result<Option<String>> {
     let today_tag = format!("daily_{}", chrono::Local::now().format("%Y%m%d"));
@@ -182,5 +255,17 @@ mod tests {
         let b = parse_barcode("GP|REM|REM-260101-ABCDE");
         assert_eq!(b.kind, "REMNANT");
         assert_eq!(b.code, "REM-260101-ABCDE");
+    }
+
+    #[test]
+    fn backup_pdf_copy_creates_dated_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("orig.pdf");
+        std::fs::write(&src, b"%PDF-1.4 sample").unwrap();
+        let bkp_root = dir.path().join("vault");
+        let dst = backup_pdf_to_vault_dir(&src, &bkp_root, "005896", "ELASA GLASS", "abcdef123456").unwrap();
+        assert!(dst.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"%PDF-1.4 sample");
+        assert!(dst.file_name().unwrap().to_string_lossy().contains("005896_ELASA_GLASS_abcdef12.pdf"));
     }
 }

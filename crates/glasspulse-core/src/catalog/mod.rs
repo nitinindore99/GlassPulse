@@ -701,6 +701,102 @@ pub fn glasses_strictly_compatible(
     (true, score.min(100))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MasterGlassMatch {
+    /// Strict safe match (`confidence >= 80`) suitable for 1-click Auto-Correct.
+    pub matched_name: Option<String>,
+    /// Match score `0..=100`.
+    pub confidence: u8,
+    /// Top candidate Master Excel / Inventory / Catalog names for editing dropdown.
+    pub suggestions: Vec<String>,
+}
+
+/// Match an imported/typed glass name against Master Excel (`inventory_items` + `glass_catalog`).
+/// Strictly refuses unsafe auto-corrections (e.g., GOLD MIRROR -> plain MIRROR or 6MM EXTRA CLEAR -> 6MM CLEAR).
+pub fn match_glass_to_master(
+    raw_name: &str,
+    thickness_mm: f64,
+    master_names: &[String],
+) -> MasterGlassMatch {
+    let raw_trim = raw_name.trim();
+    if raw_trim.is_empty() || master_names.is_empty() {
+        return MasterGlassMatch {
+            matched_name: None,
+            confidence: 0,
+            suggestions: Vec::new(),
+        };
+    }
+    let raw_u = raw_trim.to_uppercase();
+    let eff_mm = if thickness_mm > 0.0 {
+        thickness_mm
+    } else {
+        extract_thickness_mm(&raw_u)
+    };
+    let raw_sig = glass_signature(&raw_u, eff_mm);
+
+    let mut seen = BTreeSet::new();
+    let mut ranked: Vec<(u8, String)> = Vec::new();
+
+    for cand in master_names {
+        let c_trim = cand.trim();
+        if c_trim.is_empty() {
+            continue;
+        }
+        let c_u = c_trim.to_uppercase();
+        if !seen.insert(c_u.clone()) {
+            continue;
+        }
+        if c_u == raw_u {
+            ranked.push((100, c_trim.to_string()));
+            continue;
+        }
+        let c_mm = extract_thickness_mm(&c_u);
+        let (strict_ok, strict_score) = glasses_strictly_compatible(&raw_u, eff_mm, &c_u, c_mm);
+        if strict_ok {
+            ranked.push((strict_score.clamp(80, 99) as u8, c_trim.to_string()));
+            continue;
+        }
+
+        // Soft ranking ONLY for human dropdown suggestions (never auto-corrects!)
+        let c_sig = glass_signature(&c_u, c_mm);
+        if eff_mm > 0.0 && c_mm > 0.0 && (eff_mm - c_mm).abs() <= 0.2 {
+            let mut soft = 35u8;
+            let common_cat = raw_sig.categories.intersection(&c_sig.categories).count();
+            let common_col = raw_sig.colors.intersection(&c_sig.colors).count();
+            let common_desc = raw_sig
+                .descriptive_tokens
+                .intersection(&c_sig.descriptive_tokens)
+                .count();
+            if common_cat > 0 {
+                soft = soft.saturating_add(18);
+            }
+            if common_col > 0 {
+                soft = soft.saturating_add(12);
+            }
+            if common_desc > 0 {
+                soft = soft.saturating_add((common_desc as u8).saturating_mul(6).min(15));
+            }
+            if soft >= 47 {
+                ranked.push((soft.min(75), c_trim.to_string()));
+            }
+        }
+    }
+
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let (best_score, best_name) = ranked
+        .first()
+        .map(|(s, n)| (*s, Some(n.clone())))
+        .unwrap_or((0, None));
+    let matched_name = if best_score >= 80 { best_name } else { None };
+    let suggestions = ranked.into_iter().take(6).map(|(_, n)| n).collect();
+
+    MasterGlassMatch {
+        matched_name,
+        confidence: best_score,
+        suggestions,
+    }
+}
+
 /// Detect directional/patterned glass that MUST NOT rotate 90° during cutting.
 pub fn is_directional_glass(glass_name: &str, keywords_csv: &str) -> bool {
     let u = glass_name.to_uppercase();
@@ -891,5 +987,29 @@ mod tests {
         assert_eq!(canonical_stage("SENT TO PLANT"), Some(STAGE_SENT_PLANT));
         assert!(is_closed_stage(STAGE_SENT_PLANT));
         assert_eq!(canonical_stage("COMPLETELY UNKNOWN X99"), None);
+    }
+
+    #[test]
+    fn master_glass_matcher_safe_and_strict() {
+        let master = vec![
+            "5MM CLEAR".to_string(),
+            "6MM CLEAR".to_string(),
+            "6MM EXTRA CLEAR".to_string(),
+            "5MM GOLD MIRROR".to_string(),
+            "5MM MIRROR".to_string(),
+            "8MM GREY FLUTED TF".to_string(),
+        ];
+        let m1 = match_glass_to_master("5MM CLR", 5.0, &master);
+        assert_eq!(m1.matched_name.as_deref(), Some("5MM CLEAR"));
+        assert!(m1.confidence >= 80);
+
+        let m2 = match_glass_to_master("5MM GOLD MIR", 5.0, &master);
+        assert_eq!(m2.matched_name.as_deref(), Some("5MM GOLD MIRROR"));
+
+        let m3 = match_glass_to_master("6MM EC", 6.0, &master);
+        assert_eq!(m3.matched_name.as_deref(), Some("6MM EXTRA CLEAR"));
+
+        let m4 = match_glass_to_master("10MM FROSTED", 10.0, &master);
+        assert!(m4.matched_name.is_none());
     }
 }

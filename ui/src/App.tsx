@@ -241,6 +241,32 @@ export default function App() {
 
   useEffect(() => {
     reloadAll();
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<{ newly_captured?: { order_no?: string; file_name?: string; added_to_cutting?: boolean }[] }>(
+          'glasspulse://pdf-captured',
+          (ev) => {
+            const items = ev.payload?.newly_captured ?? [];
+            if (items.length > 0) {
+              const first = items[0];
+              const lbl = first.order_no ? `#${first.order_no}` : first.file_name || 'PDF';
+              notify(
+                `Auto-Captured ${items.length} PDF (${lbl})${first.added_to_cutting ? ' → Cutting Queue' : ' → Ready for Review'}`
+              );
+              reloadAll();
+            }
+          }
+        );
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, []);
 
   // Derived KPIs & filtered/sorted orders (stable IDs, zero row-index bugs!)
@@ -1621,7 +1647,7 @@ export default function App() {
           )}
 
           {route === 'pdf_vault' && (
-            <PdfVaultScreen lang={lang} onNotify={notify} onDataChanged={reloadAll} />
+            <PdfVaultScreen lang={lang} cfg={cfg} onNotify={notify} onDataChanged={reloadAll} />
           )}
 
           {route === 'wo' && (

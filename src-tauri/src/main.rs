@@ -7,15 +7,19 @@ use commands::AppState;
 use glasspulse_core::automation::ensure_daily_backup;
 use glasspulse_core::config::{default_data_dir, AppConfig};
 use glasspulse_core::db::GlassPulseDb;
+use std::collections::HashSet;
 use std::fs;
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn main() {
     let data_dir = default_data_dir();
     let _ = fs::create_dir_all(&data_dir);
+    let _ = fs::create_dir_all(data_dir.join("print_capture"));
+    let _ = fs::create_dir_all(data_dir.join("pdf_vault_backups"));
     let config_path = data_dir.join("glasspulse_config.json");
     let db_path = data_dir.join("glasspulse.db");
 
@@ -30,6 +34,7 @@ fn main() {
         cfg: Mutex::new(cfg),
         config_path,
         data_dir,
+        ignored_capture_shas: Mutex::new(HashSet::new()),
     };
 
     tauri::Builder::default()
@@ -69,6 +74,28 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+
+            // Background Auto Print Capture watch-folder scanner (non-locking, zero driver crashes)
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                    let st = app_handle.state::<AppState>();
+                    let enabled = st
+                        .cfg
+                        .lock()
+                        .map(|c| c.capture_enabled)
+                        .unwrap_or(false);
+                    if !enabled {
+                        continue;
+                    }
+                    if let Ok(res) = commands::run_auto_capture_pass(&st, None) {
+                        if !res.newly_captured.is_empty() {
+                            let _ = app_handle.emit("glasspulse://pdf-captured", &res);
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -106,6 +133,11 @@ fn main() {
             commands::parse_pdf_file,
             commands::parse_excel_file,
             commands::import_excel_into_db,
+            commands::list_master_glass_names,
+            commands::match_glass_name_cmd,
+            commands::get_capture_dirs,
+            commands::open_path_in_os,
+            commands::run_auto_capture_now,
             commands::next_wo_doc_no,
             commands::list_work_orders,
             commands::create_dispatch_work_order,

@@ -1444,6 +1444,54 @@ impl GlassPulseDb {
         Ok(out)
     }
 
+    pub fn has_pdf_vault_sha(&self, sha: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM pdf_vault WHERE sha = ?1 LIMIT 1",
+                params![sha.trim()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn insert_notification(&mut self, severity: &str, title: &str, body: &str) -> Result<()> {
+        let ts = now_iso();
+        self.conn.execute(
+            "INSERT INTO notifications(created_at, severity, title, body) VALUES(?1, ?2, ?3, ?4)",
+            params![ts, severity.trim(), title.trim(), body.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns authoritative deduplicated glass names from Master Excel (`inventory_items`)
+    /// followed by the built-in `glass_catalog` entries.
+    pub fn list_master_glass_names(&self) -> Result<Vec<String>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT TRIM(item_name) FROM inventory_items
+                 WHERE TRIM(item_name) != '' ORDER BY thickness_mm ASC, item_name ASC",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for name in rows.flatten() {
+                let u = name.to_uppercase();
+                if seen.insert(u) {
+                    out.push(name);
+                }
+            }
+        }
+        for entry in default_glass_catalog() {
+            let u = entry.display_name.to_uppercase();
+            if seen.insert(u) {
+                out.push(entry.display_name);
+            }
+        }
+        Ok(out)
+    }
+
     // --------------------------------------------------------
     // DASHBOARD KPIS, AUDIT, NOTIFICATIONS & UNIVERSAL SEARCH
     // --------------------------------------------------------

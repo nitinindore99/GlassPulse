@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, X, Save } from 'lucide-react';
-import type { Order } from '../lib/types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, X, Save, Sparkles } from 'lucide-react';
+import { api, isTauri } from '../lib/api';
+import type { MasterGlassMatch, Order } from '../lib/types';
 import type { Lang } from '../i18n/strings';
 
 export interface StageOption {
@@ -55,6 +56,8 @@ interface Props {
 }
 
 const MM2_TO_SQFT = 92903.04;
+const POLISH_PRESETS = ['RG', 'CEP', 'Half Round', 'Bevel', 'Rough Grind', 'Machine Polish', 'None'];
+const PIECE_TYPES = ['BL', 'SH', 'RM', 'FG', 'DR'];
 
 function calcPieceSqft(w: number, h: number, q: number): number {
   const area = (Math.max(0, w) * Math.max(0, h)) / MM2_TO_SQFT;
@@ -83,6 +86,10 @@ export const EditOrderModal: React.FC<Props> = ({
   const [manualSqft, setManualSqft] = useState(order.sqft);
   const [syncPieceStages, setSyncPieceStages] = useState(false);
 
+  // Master Excel Glass Name suggestions & strict matcher
+  const [masterNames, setMasterNames] = useState<string[]>([]);
+  const [glassMatch, setGlassMatch] = useState<MasterGlassMatch | null>(null);
+
   const [pieces, setPieces] = useState<EditablePieceRow[]>(() =>
     (order.pieces || []).map((p) => ({
       sr: p.sr,
@@ -101,6 +108,25 @@ export const EditOrderModal: React.FC<Props> = ({
       needs_details: !!p.needs_details,
     }))
   );
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    api.listMasterGlassNames().then(setMasterNames).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri() || !glassName.trim()) {
+      setGlassMatch(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api
+        .matchGlassName(glassName, Number(thicknessMm) || 0)
+        .then(setGlassMatch)
+        .catch(() => setGlassMatch(null));
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [glassName, thicknessMm]);
 
   const totals = useMemo(() => {
     if (pieces.length === 0) {
@@ -169,6 +195,9 @@ export const EditOrderModal: React.FC<Props> = ({
   const processingStages = stages.filter((s) => s.group === 'PROCESSING');
   const readyStages = stages.filter((s) => s.group === 'READY');
   const closedStages = stages.filter((s) => s.group === 'CLOSED');
+  const exactMatched =
+    glassMatch?.matched_name &&
+    glassMatch.matched_name.toUpperCase() === glassName.trim().toUpperCase();
 
   return (
     <div
@@ -186,11 +215,22 @@ export const EditOrderModal: React.FC<Props> = ({
       }}
       onClick={onClose}
     >
+      <datalist id="edit-master-glass-list">
+        {masterNames.map((nm) => (
+          <option key={nm} value={nm} />
+        ))}
+      </datalist>
+      <datalist id="edit-polish-presets">
+        {POLISH_PRESETS.map((p) => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
+
       <form
         className="card"
         style={{
-          width: 'min(900px, 96vw)',
-          maxHeight: '90vh',
+          width: 'min(1040px, 96vw)',
+          maxHeight: '92vh',
           overflowY: 'auto',
           display: 'flex',
           flexDirection: 'column',
@@ -206,8 +246,8 @@ export const EditOrderModal: React.FC<Props> = ({
             </h2>
             <div className="small muted">
               {lang === 'hi'
-                ? 'सभी बदलाव audit log में सेव होते हैं। पीस जोड़ने/हटाने पर Qty व Sq.Ft अपने-आप अपडेट होंगे।'
-                : 'All edits are recorded in the audit log. Totals auto-calculate when pieces exist.'}
+                ? 'Master Excel से ग्लास नाम मैच/Auto-Correct करें और Polish, Bevel, Hole, CO, Frost, Toughen कभी भी बदलें।'
+                : 'Auto-correct glass names from Master Excel & edit Polish, Bevel, Holes, CO, Frosting, or Toughening anytime.'}
             </div>
           </div>
           <span className="spacer" />
@@ -219,30 +259,37 @@ export const EditOrderModal: React.FC<Props> = ({
         <div className="form-grid">
           <div className="field">
             <label>Order #</label>
-            <input
-              className="input"
-              required
-              value={orderNo}
-              onChange={(e) => setOrderNo(e.target.value)}
-            />
+            <input className="input" required value={orderNo} onChange={(e) => setOrderNo(e.target.value)} />
           </div>
           <div className="field">
             <label>{lang === 'hi' ? 'पार्टी का नाम' : 'Party Name'}</label>
-            <input
-              className="input"
-              required
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-            />
+            <input className="input" required value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
           </div>
-          <div className="field">
-            <label>{lang === 'hi' ? 'ग्लास नाम' : 'Glass Name'}</label>
-            <input
-              className="input"
-              required
-              value={glassName}
-              onChange={(e) => setGlassName(e.target.value)}
-            />
+          <div className="field" style={{ gridColumn: 'span 2' }}>
+            <label>
+              {lang === 'hi' ? 'ग्लास नाम (Master Excel से चुनें या लिखें)' : 'Glass Name (Pick from Master Excel or type)'}
+            </label>
+            <div className="row-flex" style={{ gap: 6 }}>
+              <input
+                className="input"
+                list="edit-master-glass-list"
+                required
+                style={{ flex: 1 }}
+                value={glassName}
+                onChange={(e) => setGlassName(e.target.value)}
+              />
+              {glassMatch?.matched_name && !exactMatched && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setGlassName(glassMatch.matched_name!)}
+                  title={`Match confidence ${glassMatch.confidence}%`}
+                >
+                  <Sparkles size={12} /> {glassMatch.matched_name}
+                </button>
+              )}
+              {exactMatched && <span className="badge badge-green">Excel Matched ✓</span>}
+            </div>
           </div>
           <div className="field">
             <label>{lang === 'hi' ? 'मोटाई (mm)' : 'Thickness (mm)'}</label>
@@ -297,8 +344,26 @@ export const EditOrderModal: React.FC<Props> = ({
             </select>
           </div>
           <div className="field">
-            <label>{lang === 'hi' ? 'पॉलिश' : 'Polish'}</label>
-            <input className="input" value={polish} onChange={(e) => setPolish(e.target.value)} />
+            <label>{lang === 'hi' ? 'पॉलिश (Order)' : 'Polish (Order)'}</label>
+            <div className="row-flex" style={{ gap: 4 }}>
+              <input
+                className="input"
+                list="edit-polish-presets"
+                style={{ flex: 1, minWidth: 90 }}
+                value={polish}
+                onChange={(e) => setPolish(e.target.value)}
+              />
+              {pieces.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="Apply to all piece rows"
+                  onClick={() => setPieces((prev) => prev.map((r) => ({ ...r, polish })))}
+                >
+                  All
+                </button>
+              )}
+            </div>
           </div>
           <div className="field">
             <label>{lang === 'hi' ? 'फरमा अलर्ट' : 'Farma Alert'}</label>
@@ -358,7 +423,9 @@ export const EditOrderModal: React.FC<Props> = ({
 
         <div className="row-flex" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
           <strong className="small">
-            {lang === 'hi' ? `पीस विवरण (${pieces.length} रो)` : `Pieces (${pieces.length} rows)`}
+            {lang === 'hi'
+              ? `पीस व प्रोसेस विवरण (${pieces.length} रो)`
+              : `Pieces & Process Specs (${pieces.length} rows)`}
           </strong>
           <span className="spacer" />
           <button type="button" className="btn btn-sm" onClick={handleAddPiece}>
@@ -367,20 +434,24 @@ export const EditOrderModal: React.FC<Props> = ({
         </div>
 
         {pieces.length > 0 ? (
-          <div className="table-wrap" style={{ maxHeight: 260, overflowY: 'auto' }}>
-            <table className="gp-table">
+          <div className="sub-table-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
+            <table className="gp-subtable" style={{ minWidth: 960 }}>
               <thead>
                 <tr>
-                  <th style={{ width: 58 }}>Sr</th>
+                  <th style={{ width: 52 }}>Sr</th>
+                  <th style={{ width: 64 }}>Type</th>
                   <th>W (mm)</th>
                   <th>H (mm)</th>
-                  <th style={{ width: 70 }}>Qty</th>
+                  <th style={{ width: 62 }}>Qty</th>
                   <th>Polish</th>
-                  <th style={{ width: 64 }}>Hole</th>
-                  <th style={{ width: 64 }}>CO</th>
+                  <th style={{ width: 62 }}>Bevel</th>
+                  <th style={{ width: 56 }}>Hole</th>
+                  <th style={{ width: 56 }}>CO</th>
+                  <th>Frost</th>
+                  <th>Tough</th>
                   <th>Remarks</th>
                   <th className="num">Sq.Ft</th>
-                  <th style={{ width: 42 }}></th>
+                  <th style={{ width: 40 }}></th>
                 </tr>
               </thead>
               <tbody>
@@ -389,15 +460,27 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input"
-                        style={{ height: 30, width: 50, padding: '0 6px' }}
+                        style={{ height: 28, width: 44, padding: '0 5px' }}
                         value={p.sr}
                         onChange={(e) => updatePiece(idx, 'sr', e.target.value)}
                       />
                     </td>
                     <td>
+                      <select
+                        className="select"
+                        style={{ height: 28, width: 58, padding: '0 4px', fontSize: 11.5 }}
+                        value={p.piece_type}
+                        onChange={(e) => updatePiece(idx, 'piece_type', e.target.value)}
+                      >
+                        {PIECE_TYPES.map((pt) => (
+                          <option key={pt} value={pt}>{pt}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
                       <input
                         className="input tabular"
-                        style={{ height: 30, width: 78, padding: '0 6px' }}
+                        style={{ height: 28, width: 72, padding: '0 5px' }}
                         type="number"
                         min="1"
                         value={p.width_mm}
@@ -407,7 +490,7 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input tabular"
-                        style={{ height: 30, width: 78, padding: '0 6px' }}
+                        style={{ height: 28, width: 72, padding: '0 5px' }}
                         type="number"
                         min="1"
                         value={p.height_mm}
@@ -417,7 +500,7 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input tabular"
-                        style={{ height: 30, width: 58, padding: '0 6px' }}
+                        style={{ height: 28, width: 52, padding: '0 5px' }}
                         type="number"
                         min="1"
                         value={p.qty}
@@ -427,7 +510,8 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input"
-                        style={{ height: 30, width: 84, padding: '0 6px' }}
+                        list="edit-polish-presets"
+                        style={{ height: 28, width: 92, padding: '0 5px', fontSize: 11.5 }}
                         value={p.polish}
                         onChange={(e) => updatePiece(idx, 'polish', e.target.value)}
                       />
@@ -435,7 +519,18 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input tabular"
-                        style={{ height: 30, width: 54, padding: '0 6px' }}
+                        style={{ height: 28, width: 52, padding: '0 4px' }}
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={p.bevel_mm}
+                        onChange={(e) => updatePiece(idx, 'bevel_mm', Number(e.target.value))}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        className="input tabular"
+                        style={{ height: 28, width: 48, padding: '0 4px' }}
                         type="number"
                         min="0"
                         value={p.holes}
@@ -445,17 +540,31 @@ export const EditOrderModal: React.FC<Props> = ({
                     <td>
                       <input
                         className="input tabular"
-                        style={{ height: 30, width: 54, padding: '0 6px' }}
+                        style={{ height: 28, width: 48, padding: '0 4px' }}
                         type="number"
                         min="0"
                         value={p.cutouts}
                         onChange={(e) => updatePiece(idx, 'cutouts', Number(e.target.value))}
                       />
                     </td>
+                    <td style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={p.frosting}
+                        onChange={(e) => updatePiece(idx, 'frosting', e.target.checked)}
+                      />
+                    </td>
+                    <td style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={p.toughening}
+                        onChange={(e) => updatePiece(idx, 'toughening', e.target.checked)}
+                      />
+                    </td>
                     <td>
                       <input
                         className="input"
-                        style={{ height: 30, minWidth: 110, padding: '0 6px' }}
+                        style={{ height: 28, minWidth: 100, padding: '0 5px', fontSize: 11.5 }}
                         value={p.remarks}
                         onChange={(e) => updatePiece(idx, 'remarks', e.target.value)}
                       />
@@ -465,11 +574,11 @@ export const EditOrderModal: React.FC<Props> = ({
                       <button
                         type="button"
                         className="btn btn-sm btn-danger"
-                        style={{ padding: '0 8px' }}
+                        style={{ padding: '0 7px' }}
                         onClick={() => setPieces((prev) => prev.filter((_, i) => i !== idx))}
                         title={lang === 'hi' ? 'पीस हटाएँ' : 'Remove piece'}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={12} />
                       </button>
                     </td>
                   </tr>
@@ -480,7 +589,7 @@ export const EditOrderModal: React.FC<Props> = ({
         ) : (
           <div className="small muted">
             {lang === 'hi'
-              ? 'इस ऑर्डर में अलग से पीस साइज नहीं हैं — आप Qty / Sq.Ft ऊपर सीधे बदल सकते हैं या "+ पीस जोड़ें" दबाएं।'
+              ? 'इस ऑर्डर में अलग से पीस साइज नहीं हैं — Qty / Sq.Ft ऊपर सीधे बदल सकते हैं या "+ पीस जोड़ें" दबाएं।'
               : 'No individual piece rows yet — edit Qty / Sq.Ft above directly or click "Add Piece".'}
           </div>
         )}

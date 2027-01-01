@@ -14,5 +14,5 @@ pub mod integrations;
 pub use error::{GlassPulseError, Result};
 
 pub const PRODUCT_NAME: &str = "GlassPulse";
-pub const PRODUCT_VERSION: &str = "2.0.4";
+pub const PRODUCT_VERSION: &str = "2.0.5";
 pub const SCHEMA_VERSION: i64 = 210;

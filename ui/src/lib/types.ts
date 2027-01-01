@@ -404,3 +404,32 @@ export interface ExcelImportSummary {
   stock_upserted: number;
   warnings: string[];
 }
+
+export interface MasterGlassMatch {
+  matched_name: string | null;
+  confidence: number;
+  suggestions: string[];
+}
+
+export interface CaptureDirsInfo {
+  print_capture_dir: string;
+  backup_dir: string;
+}
+
+export interface CapturedPdfItem {
+  file_name: string;
+  backup_path: string;
+  order_no: string;
+  customer_name: string;
+  total_qty: number;
+  total_sqft: number;
+  added_to_cutting: boolean;
+}
+
+export interface AutoCaptureResult {
+  scanned_files: number;
+  newly_captured: CapturedPdfItem[];
+  skipped_existing: number;
+  skipped_blocked: number;
+  errors: string[];
+}

@@ -1,12 +1,15 @@
 import type {
   AppConfig,
+  AutoCaptureResult,
   BackupInfo,
+  CaptureDirsInfo,
   Customer,
   CutPlanResult,
   DashboardKpis,
   ExcelImportSummary,
   InventoryItem,
   LowStockAlert,
+  MasterGlassMatch,
   Order,
   ParsedDocument,
   PdfVaultItem,
@@ -34,6 +37,13 @@ export async function pickOpenFile(filters: { name: string; extensions: string[]
   if (!isTauri()) return null;
   const { open } = await import('@tauri-apps/plugin-dialog');
   const sel = await open({ multiple: false, filters });
+  return typeof sel === 'string' ? sel : null;
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const sel = await open({ directory: true, multiple: false });
   return typeof sel === 'string' ? sel : null;
 }
 
@@ -127,6 +137,13 @@ export const api = {
   importExcelIntoDb: (path: string) => call<ExcelImportSummary>('import_excel_into_db', { path }),
   parsePdfFile: (path: string, manualMode = false) =>
     call<ParsedDocument>('parse_pdf_file', { path, manualMode }),
+  listMasterGlassNames: () => call<string[]>('list_master_glass_names'),
+  matchGlassName: (rawName: string, thicknessMm: number) =>
+    call<MasterGlassMatch>('match_glass_name_cmd', { rawName, thicknessMm }),
+  getCaptureDirs: () => call<CaptureDirsInfo>('get_capture_dirs'),
+  openPathInOs: (path: string) => call<void>('open_path_in_os', { path }),
+  runAutoCaptureNow: (autoFeedOverride?: boolean | null) =>
+    call<AutoCaptureResult>('run_auto_capture_now', { autoFeedOverride: autoFeedOverride ?? null }),
   nextWoDocNo: () => call<string>('next_wo_doc_no'),
   listWorkOrders: (limit = 100) => call<WorkOrder[]>('list_work_orders', { limit }),
   createDispatchWorkOrder: (args: {
