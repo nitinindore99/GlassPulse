@@ -42,9 +42,13 @@ fn main() {
             let show = MenuItem::with_id(app, "show", "Open GlassPulse", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit GlassPulse", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("GlassPulse v2.0 Pro")
+                .tooltip("GlassPulse v2.0 Pro");
+            if let Some(ic) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(ic);
+            }
+            let _tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {

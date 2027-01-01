@@ -468,7 +468,10 @@ pub fn build_mobile_sync_json(state: State<'_, AppState>) -> Result<serde_json::
 
 #[tauri::command]
 pub async fn check_github_update(state: State<'_, AppState>) -> Result<ReleaseInfo, String> {
-    let repo = state.cfg.lock().map_err(map_err)?.github_repo.clone();
+    let repo = {
+        let cfg = state.cfg.lock().map_err(map_err)?;
+        cfg.github_repo.clone()
+    };
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
     let client = reqwest::Client::builder()
         .user_agent("GlassPulse-Updater/2.0")
