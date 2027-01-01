@@ -27,6 +27,8 @@ import {
   Lock,
   Pencil,
   Trash2,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { STRINGS, type Lang } from './i18n/strings';
 import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri, pickOpenFile, pickSaveFile } from './lib/api';
@@ -168,6 +170,7 @@ export default function App() {
   // Full order edit modal (available on EVERY stage)
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [orderEditBusy, setOrderEditBusy] = useState(false);
+  const [expandedOrderIds, setExpandedOrderIds] = useState<number[]>([]);
 
   // Recovery legacy migration path
   const [legacyPath, setLegacyPath] = useState('');
@@ -950,199 +953,448 @@ export default function App() {
                 </div>
               )}
 
-              {orderView === 'kanban' ? (
-                <div
-                  className="kanban-grid"
-                  style={{ gridTemplateColumns: `repeat(${kanbanCols.length}, minmax(225px, 1fr))` }}
-                >
-                  {kanbanCols.map((col) => {
-                    const colOrders = filteredOrders.filter((o) => o.stage.trim().toUpperCase() === col.key);
-                    return (
-                      <div key={col.key} className="kanban-col">
-                        <div className="row-flex mb-12">
-                          <strong className="small">{lang === 'hi' ? col.labelHi : col.labelEn}</strong>
-                          <span className="spacer" />
-                          <span className="badge">{colOrders.length}</span>
-                        </div>
-                        <div className="small muted mb-12" style={{ marginTop: -8, fontSize: 10.5 }}>{col.key}</div>
-                        {colOrders.map((o) => (
-                          <div key={o.id} className="kanban-card">
-                            <div className="row-flex" style={{ marginBottom: 4 }}>
-                              <strong className="small">#{o.order_no}</strong>
-                              <span className="spacer" />
-                              {o.priority !== 'NORMAL' && (
-                                <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
-                                  {o.priority}
-                                </span>
-                              )}
-                            </div>
-                            <div className="small">{o.customer_name}</div>
-                            <div className="small muted">{o.glass_name} · <span className="tabular">{o.qty} pcs / {o.sqft.toFixed(1)} sf</span></div>
-                            <div className="mt-12">
-                              <select
-                                className="select"
-                                style={{ width: '100%', height: 30, fontSize: 11.5 }}
-                                value={o.stage}
-                                onChange={(e) => handleMoveStage([o.id], e.target.value)}
-                                aria-label={`Move order ${o.order_no} stage`}
-                              >
-                                {ALL_STAGES.map((st) => (
-                                  <option key={st.key} value={st.key}>
-                                    {lang === 'hi' ? st.labelHi : st.labelEn}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="row-flex mt-12" style={{ flexWrap: 'wrap', gap: 6 }}>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => setEditingOrder(o)}
-                                title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
-                              >
-                                <Pencil size={12} /> {lang === 'hi' ? 'एडिट' : 'Edit'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-danger"
-                                onClick={() => handleDeleteOrders([o.id], o.order_no)}
-                                title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
-                                <AlertTriangle size={12} />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+              {/* Summary Totals Strip for visible orders */}
+              {(() => {
+                const uniqueGlasses = new Set(
+                  filteredOrders.map((o) => o.glass_name.trim().toUpperCase()).filter(Boolean)
+                ).size;
+                const totalSizes = filteredOrders.reduce((s, o) => s + (o.pieces?.length || 0), 0);
+                const totalPcs = filteredOrders.reduce((s, o) => s + (o.qty || 0), 0);
+                const totalSqft = filteredOrders.reduce((s, o) => s + (o.sqft || 0), 0);
+                const totalHoles = filteredOrders.reduce(
+                  (s, o) => s + (o.pieces || []).reduce((h, p) => h + (p.holes || 0), 0),
+                  0
+                );
+                const totalCo = filteredOrders.reduce(
+                  (s, o) => s + (o.pieces || []).reduce((c, p) => c + (p.cutouts || 0), 0),
+                  0
+                );
+                const toggleExpand = (id: number) => {
+                  setExpandedOrderIds((prev) =>
+                    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                  );
+                };
+                const mmToIn = (mm: number) => (mm > 0 ? (mm / 25.4).toFixed(1) : '-');
+                return (
+                  <>
+                    <div className="summary-strip">
+                      <div className="summary-cell">
+                        <div className="label">{lang === 'hi' ? 'ऑर्डर' : 'Orders'}</div>
+                        <div className="val">{filteredOrders.length}</div>
                       </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="table-wrap" role="region" aria-label="Orders table" tabIndex={0}>
-                  <table className="gp-table">
-                    <thead>
-                      <tr>
-                        <th scope="col" style={{ width: 38 }}>
-                          <input
-                            type="checkbox"
-                            checked={allVisibleSelected}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedOrderIds(filteredOrders.map((o) => o.id));
-                              } else {
-                                setSelectedOrderIds([]);
-                              }
-                            }}
-                            aria-label="Select all visible orders"
-                          />
-                        </th>
-                        <th scope="col" aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
-                          <button type="button" onClick={() => toggleSort('order_no')}>
-                            Order # <ArrowUpDown size={12} aria-hidden="true" />
-                          </button>
-                        </th>
-                        <th scope="col" aria-sort={sortCol === 'customer_name' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
-                          <button type="button" onClick={() => toggleSort('customer_name')}>
-                            Party <ArrowUpDown size={12} aria-hidden="true" />
-                          </button>
-                        </th>
-                        <th scope="col">Glass</th>
-                        <th scope="col" className="num" aria-sort={sortCol === 'qty' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
-                          <button type="button" onClick={() => toggleSort('qty')}>Qty</button>
-                        </th>
-                        <th scope="col" className="num" aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
-                          <button type="button" onClick={() => toggleSort('sqft')}>Sq.Ft</button>
-                        </th>
-                        <th scope="col">{t('moveStage')}</th>
-                        <th scope="col">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredOrders.map((o) => (
-                        <tr key={o.id}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={selectedOrderIds.includes(o.id)}
-                              onChange={(e) => {
-                                setSelectedOrderIds((prev) =>
-                                  e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
+                      <div className="summary-cell">
+                        <div className="label">{lang === 'hi' ? 'ग्लास टाइप' : 'Glass Types'}</div>
+                        <div className="val">{uniqueGlasses}</div>
+                      </div>
+                      <div className="summary-cell">
+                        <div className="label">{lang === 'hi' ? 'कुल साइज़ रो' : 'Total Sizes'}</div>
+                        <div className="val">{totalSizes}</div>
+                      </div>
+                      <div className="summary-cell">
+                        <div className="label">{lang === 'hi' ? 'कुल पीस (Qty)' : 'Total Pieces'}</div>
+                        <div className="val accent">{totalPcs} pcs</div>
+                      </div>
+                      <div className="summary-cell">
+                        <div className="label">{lang === 'hi' ? 'कुल क्षेत्रफल' : 'Total Sq.Ft'}</div>
+                        <div className="val">{totalSqft.toFixed(2)} sf</div>
+                      </div>
+                      <div className="summary-cell">
+                        <div className="label">Holes / CO</div>
+                        <div className="val">{totalHoles}H / {totalCo}CO</div>
+                      </div>
+                    </div>
+
+                    {orderView === 'kanban' ? (
+                      <div
+                        className="kanban-grid"
+                        style={{ gridTemplateColumns: `repeat(${kanbanCols.length}, minmax(255px, 1fr))` }}
+                      >
+                        {kanbanCols.map((col) => {
+                          const colOrders = filteredOrders.filter(
+                            (o) => o.stage.trim().toUpperCase() === col.key
+                          );
+                          const colPcs = colOrders.reduce((s, o) => s + (o.qty || 0), 0);
+                          return (
+                            <div key={col.key} className="kanban-col">
+                              <div className="row-flex" style={{ marginBottom: 4 }}>
+                                <strong className="small">{lang === 'hi' ? col.labelHi : col.labelEn}</strong>
+                                <span className="spacer" />
+                                <span className="badge badge-green">{colOrders.length}</span>
+                              </div>
+                              <div className="small muted mb-12" style={{ fontSize: 10.5 }}>
+                                {col.key} · <span className="tabular">{colPcs} pcs</span>
+                              </div>
+                              {colOrders.map((o) => {
+                                const oHoles = (o.pieces || []).reduce((h, p) => h + (p.holes || 0), 0);
+                                const oCo = (o.pieces || []).reduce((c, p) => c + (p.cutouts || 0), 0);
+                                const isOpen = expandedOrderIds.includes(o.id);
+                                return (
+                                  <div key={o.id} className="kanban-card">
+                                    <div className="row-flex" style={{ gap: 6 }}>
+                                      <strong className="small tabular">#{o.order_no}</strong>
+                                      {o.order_date && <span className="small muted">{o.order_date}</span>}
+                                      <span className="spacer" />
+                                      {o.priority !== 'NORMAL' && (
+                                        <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
+                                          {o.priority}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="kanban-divider" />
+                                    <div style={{ fontWeight: 600, fontSize: 13 }}>{o.customer_name}</div>
+                                    <div className="small" style={{ color: 'var(--accent)', fontWeight: 600, marginTop: 2 }}>
+                                      {o.glass_name}
+                                    </div>
+                                    <div className="row-flex" style={{ gap: 5, marginTop: 6, flexWrap: 'wrap' }}>
+                                      <span className="badge">{o.thickness_mm}mm</span>
+                                      {o.polish && <span className="badge">{o.polish}</span>}
+                                      <span className="badge badge-green tabular">{o.qty} pcs</span>
+                                      <span className="badge tabular">{o.sqft.toFixed(2)} sf</span>
+                                      <span className="badge tabular">
+                                        {o.pieces?.length || 0} {lang === 'hi' ? 'साइज़' : 'sizes'}
+                                      </span>
+                                      {(oHoles > 0 || oCo > 0) && (
+                                        <span className="badge tabular">{oHoles}H/{oCo}CO</span>
+                                      )}
+                                    </div>
+                                    {o.farma_alert && (
+                                      <div className="mt-12">
+                                        <span className="badge badge-danger">{o.farma_alert}</span>
+                                      </div>
+                                    )}
+                                    {o.remarks && (
+                                      <div className="small muted" style={{ marginTop: 6 }}>
+                                        {o.remarks}
+                                      </div>
+                                    )}
+                                    {o.pieces && o.pieces.length > 0 && (
+                                      <div style={{ marginTop: 6 }}>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                                          onClick={() => toggleExpand(o.id)}
+                                        >
+                                          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                          {lang === 'hi' ? 'साइज़ देखें' : 'View Sizes'} ({o.pieces.length})
+                                        </button>
+                                        {isOpen && (
+                                          <div style={{ marginTop: 6, fontSize: 11.2, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+                                            {o.pieces.map((p, pi) => (
+                                              <div
+                                                key={`${p.sr}-${pi}`}
+                                                className="tabular"
+                                                style={{
+                                                  padding: '4px 7px',
+                                                  borderBottom: pi < o.pieces.length - 1 ? '1px solid var(--border)' : 'none',
+                                                  background: pi % 2 === 1 ? 'var(--surface-subtle)' : 'var(--surface)',
+                                                }}
+                                              >
+                                                <strong>#{p.sr}</strong>: {Math.round(p.width_mm)}×{Math.round(p.height_mm)}mm ×<strong>{p.qty}</strong>
+                                                {(p.holes > 0 || p.cutouts > 0) ? ` · ${p.holes}H/${p.cutouts}CO` : ''}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                    <div className="kanban-divider" />
+                                    <select
+                                      className="select"
+                                      style={{ width: '100%', height: 30, fontSize: 11.5 }}
+                                      value={o.stage}
+                                      onChange={(e) => handleMoveStage([o.id], e.target.value)}
+                                      aria-label={`Move order ${o.order_no} stage`}
+                                    >
+                                      {ALL_STAGES.map((st) => (
+                                        <option key={st.key} value={st.key}>
+                                          {lang === 'hi' ? st.labelHi : st.labelEn}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <div className="row-flex" style={{ marginTop: 8, flexWrap: 'wrap', gap: 6 }}>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => setEditingOrder(o)}
+                                        title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
+                                      >
+                                        <Pencil size={12} /> {lang === 'hi' ? 'एडिट' : 'Edit'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-danger"
+                                        onClick={() => handleDeleteOrders([o.id], o.order_no)}
+                                        title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
+                                      >
+                                        <Trash2 size={12} />
+                                      </button>
+                                      <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
+                                        <AlertTriangle size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
                                 );
-                              }}
-                              aria-label={`Select order ${o.order_no}`}
-                            />
-                          </td>
-                          <td className="tabular">
-                            <strong>#{o.order_no}</strong>
-                            {o.priority !== 'NORMAL' && (
-                              <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`} style={{ marginLeft: 6 }}>
-                                {o.priority}
-                              </span>
-                            )}
-                          </td>
-                          <td>{o.customer_name}</td>
-                          <td>{o.glass_name}</td>
-                          <td className="num">{o.qty}</td>
-                          <td className="num">{o.sqft.toFixed(2)}</td>
-                          <td>
-                            <select
-                              className="select"
-                              style={{ height: 30, fontSize: 12 }}
-                              value={o.stage}
-                              onChange={(e) => handleMoveStage([o.id], e.target.value)}
-                              aria-label={`Stage for order ${o.order_no}`}
-                            >
-                              <optgroup label={t('stagePending')}>
-                                {PENDING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
-                              </optgroup>
-                              <optgroup label={t('stageProcessing')}>
-                                {PROCESSING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
-                              </optgroup>
-                              <optgroup label={t('stageReady')}>
-                                {READY_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
-                              </optgroup>
-                              <optgroup label={t('stageClosed')}>
-                                {CLOSED_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
-                              </optgroup>
-                            </select>
-                          </td>
-                          <td>
-                            <div className="row-flex" style={{ gap: 6 }}>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => setEditingOrder(o)}
-                                title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
-                                aria-label={`Edit order ${o.order_no}`}
-                              >
-                                <Pencil size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-danger"
-                                onClick={() => handleDeleteOrders([o.id], o.order_no)}
-                                title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
-                                aria-label={`Delete order ${o.order_no}`}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
-                                <AlertTriangle size={13} />
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => handleWhatsappCopy(o)} title={t('whatsappCopy')}>
-                                <Copy size={13} />
-                              </button>
+                              })}
                             </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="table-wrap" role="region" aria-label="Orders table" tabIndex={0}>
+                        <table className="gp-table" style={{ minWidth: 1080 }}>
+                          <thead>
+                            <tr>
+                              <th scope="col" style={{ width: 38 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={allVisibleSelected}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedOrderIds(filteredOrders.map((o) => o.id));
+                                    } else {
+                                      setSelectedOrderIds([]);
+                                    }
+                                  }}
+                                  aria-label="Select all visible orders"
+                                />
+                              </th>
+                              <th scope="col" aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                                <button type="button" onClick={() => toggleSort('order_no')}>
+                                  Order # / Date <ArrowUpDown size={12} aria-hidden="true" />
+                                </button>
+                              </th>
+                              <th scope="col" aria-sort={sortCol === 'customer_name' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                                <button type="button" onClick={() => toggleSort('customer_name')}>
+                                  {lang === 'hi' ? 'पार्टी नाम' : 'Party'} <ArrowUpDown size={12} aria-hidden="true" />
+                                </button>
+                              </th>
+                              <th scope="col">{lang === 'hi' ? 'ग्लास नाम व विवरण' : 'Glass Name & Specs'}</th>
+                              <th scope="col" className="num">{lang === 'hi' ? 'साइज़' : 'Sizes'}</th>
+                              <th scope="col" className="num" aria-sort={sortCol === 'qty' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                                <button type="button" onClick={() => toggleSort('qty')}>Qty</button>
+                              </th>
+                              <th scope="col" className="num" aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                                <button type="button" onClick={() => toggleSort('sqft')}>Sq.Ft</button>
+                              </th>
+                              <th scope="col" className="num">H / CO</th>
+                              <th scope="col">{t('moveStage')}</th>
+                              <th scope="col">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredOrders.length === 0 ? (
+                              <tr>
+                                <td colSpan={10} className="small muted" style={{ textAlign: 'center', padding: 24 }}>
+                                  {lang === 'hi' ? 'इस स्टेज में कोई ऑर्डर नहीं है।' : 'No orders in this stage.'}
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredOrders.map((o) => {
+                                const isOpen = expandedOrderIds.includes(o.id);
+                                const oHoles = (o.pieces || []).reduce((h, p) => h + (p.holes || 0), 0);
+                                const oCo = (o.pieces || []).reduce((c, p) => c + (p.cutouts || 0), 0);
+                                const sizeCount = o.pieces?.length || 0;
+                                return (
+                                  <React.Fragment key={o.id}>
+                                    <tr>
+                                      <td>
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedOrderIds.includes(o.id)}
+                                          onChange={(e) => {
+                                            setSelectedOrderIds((prev) =>
+                                              e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
+                                            );
+                                          }}
+                                          aria-label={`Select order ${o.order_no}`}
+                                        />
+                                      </td>
+                                      <td className="tabular">
+                                        <div className="row-flex" style={{ gap: 5 }}>
+                                          <strong>#{o.order_no}</strong>
+                                          {o.priority !== 'NORMAL' && (
+                                            <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
+                                              {o.priority}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="small muted">{o.order_date || '-'}</div>
+                                      </td>
+                                      <td>
+                                        <strong>{o.customer_name}</strong>
+                                        {o.source && <div className="small muted">{o.source}</div>}
+                                      </td>
+                                      <td style={{ minWidth: 230 }}>
+                                        <div style={{ fontWeight: 600 }}>{o.glass_name}</div>
+                                        <div className="row-flex" style={{ gap: 5, marginTop: 3 }}>
+                                          <span className="badge" style={{ fontSize: 10.5 }}>{o.thickness_mm}mm</span>
+                                          {o.polish && <span className="badge" style={{ fontSize: 10.5 }}>{o.polish}</span>}
+                                          {o.farma_alert && <span className="badge badge-danger" style={{ fontSize: 10.5 }}>{o.farma_alert}</span>}
+                                        </div>
+                                        {o.remarks && <div className="small muted" style={{ marginTop: 2 }}>{o.remarks}</div>}
+                                      </td>
+                                      <td className="num">
+                                        {sizeCount > 0 ? (
+                                          <button
+                                            type="button"
+                                            className={`btn btn-sm ${isOpen ? 'btn-primary' : ''}`}
+                                            style={{ height: 28, padding: '0 8px' }}
+                                            onClick={() => toggleExpand(o.id)}
+                                            title={lang === 'hi' ? 'सभी पीस साइज़ देखें' : 'Expand piece sizes'}
+                                          >
+                                            {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                            {sizeCount} {lang === 'hi' ? 'साइज़' : 'sizes'}
+                                          </button>
+                                        ) : (
+                                          <span className="small muted">0 sizes</span>
+                                        )}
+                                      </td>
+                                      <td className="num"><strong>{o.qty}</strong></td>
+                                      <td className="num"><strong>{o.sqft.toFixed(2)}</strong></td>
+                                      <td className="num tabular small">
+                                        {oHoles > 0 || oCo > 0 ? `${oHoles}H / ${oCo}CO` : '-'}
+                                      </td>
+                                      <td>
+                                        <select
+                                          className="select"
+                                          style={{ height: 30, fontSize: 12, minWidth: 168 }}
+                                          value={o.stage}
+                                          onChange={(e) => handleMoveStage([o.id], e.target.value)}
+                                          aria-label={`Stage for order ${o.order_no}`}
+                                        >
+                                          <optgroup label={t('stagePending')}>
+                                            {PENDING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                                          </optgroup>
+                                          <optgroup label={t('stageProcessing')}>
+                                            {PROCESSING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                                          </optgroup>
+                                          <optgroup label={t('stageReady')}>
+                                            {READY_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                                          </optgroup>
+                                          <optgroup label={t('stageClosed')}>
+                                            {CLOSED_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                                          </optgroup>
+                                        </select>
+                                      </td>
+                                      <td>
+                                        <div className="row-flex" style={{ gap: 5, flexWrap: 'nowrap' }}>
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm"
+                                            onClick={() => setEditingOrder(o)}
+                                            title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
+                                            aria-label={`Edit order ${o.order_no}`}
+                                          >
+                                            <Pencil size={13} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm btn-danger"
+                                            onClick={() => handleDeleteOrders([o.id], o.order_no)}
+                                            title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
+                                            aria-label={`Delete order ${o.order_no}`}
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                          <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
+                                            <AlertTriangle size={13} />
+                                          </button>
+                                          <button type="button" className="btn btn-sm" onClick={() => handleWhatsappCopy(o)} title={t('whatsappCopy')}>
+                                            <Copy size={13} />
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                    {isOpen && sizeCount > 0 && (
+                                      <tr>
+                                        <td colSpan={10} style={{ padding: 12, background: 'var(--surface-subtle)' }}>
+                                          <div className="row-flex mb-12">
+                                            <strong className="small">
+                                              #{o.order_no} — {o.glass_name} ({sizeCount} {lang === 'hi' ? 'साइज़' : 'sizes'}, {o.qty} pcs, {o.sqft.toFixed(2)} sq.ft)
+                                            </strong>
+                                            <span className="spacer" />
+                                            <button
+                                              type="button"
+                                              className="btn btn-sm"
+                                              onClick={() => setEditingOrder(o)}
+                                            >
+                                              <Pencil size={12} /> {lang === 'hi' ? 'पीस एडिट करें' : 'Edit Pieces'}
+                                            </button>
+                                          </div>
+                                          <div className="sub-table-wrap">
+                                            <table className="gp-subtable">
+                                              <thead>
+                                                <tr>
+                                                  <th style={{ width: 48 }}>Sr</th>
+                                                  <th className="num">Width (mm)</th>
+                                                  <th className="num">Height (mm)</th>
+                                                  <th className="num">Inch (W × H)</th>
+                                                  <th className="num">Qty</th>
+                                                  <th className="num">Sq.Ft</th>
+                                                  <th>{lang === 'hi' ? 'पॉलिश' : 'Polish'}</th>
+                                                  <th className="num">Hole</th>
+                                                  <th className="num">CO</th>
+                                                  <th>{lang === 'hi' ? 'रिमार्क' : 'Remark'}</th>
+                                                  <th>Stage</th>
+                                                </tr>
+                                              </thead>
+                                              <tbody>
+                                                {o.pieces.map((p, pi) => (
+                                                  <tr key={`${p.id}-${pi}`}>
+                                                    <td className="tabular"><strong>{p.sr}</strong></td>
+                                                    <td className="num">{Math.round(p.width_mm)}</td>
+                                                    <td className="num">{Math.round(p.height_mm)}</td>
+                                                    <td className="num muted">{mmToIn(p.width_mm)} × {mmToIn(p.height_mm)}"</td>
+                                                    <td className="num"><strong>{p.qty}</strong></td>
+                                                    <td className="num">{p.sqft.toFixed(2)}</td>
+                                                    <td>{p.polish || o.polish || '-'}</td>
+                                                    <td className="num">{p.holes || 0}</td>
+                                                    <td className="num">{p.cutouts || 0}</td>
+                                                    <td className="small">{p.remarks || '-'}</td>
+                                                    <td><span className="badge" style={{ fontSize: 10.5 }}>{p.stage}</span></td>
+                                                  </tr>
+                                                ))}
+                                              </tbody>
+                                              <tfoot>
+                                                <tr>
+                                                  <td colSpan={4}>Total ({sizeCount} {lang === 'hi' ? 'साइज़' : 'sizes'})</td>
+                                                  <td className="num">{o.qty} pcs</td>
+                                                  <td className="num">{o.sqft.toFixed(2)}</td>
+                                                  <td>{o.polish || '-'}</td>
+                                                  <td className="num">{oHoles}</td>
+                                                  <td className="num">{oCo}</td>
+                                                  <td colSpan={2}></td>
+                                                </tr>
+                                              </tfoot>
+                                            </table>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })
+                            )}
+                          </tbody>
+                          <tfoot>
+                            <tr>
+                              <td colSpan={4}>
+                                {lang === 'hi' ? 'कुल योग' : 'GRAND TOTAL'}: {filteredOrders.length} orders · {uniqueGlasses} glass types
+                              </td>
+                              <td className="num">{totalSizes} sizes</td>
+                              <td className="num">{totalPcs} pcs</td>
+                              <td className="num">{totalSqft.toFixed(2)} sf</td>
+                              <td className="num">{totalHoles}H / {totalCo}CO</td>
+                              <td colSpan={2}></td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </>
             );
           })()}
