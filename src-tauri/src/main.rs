@@ -77,6 +77,7 @@ fn main() {
             commands::get_dashboard_kpis,
             commands::list_orders,
             commands::add_order,
+            commands::update_order_full,
             commands::update_orders_stage,
             commands::delete_orders,
             commands::log_breakage_and_remake,

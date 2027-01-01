@@ -2,7 +2,7 @@ export type Lang = 'hi' | 'en-IN';
 
 export const STRINGS: Record<Lang, Record<string, string>> = {
   hi: {
-    appSub: 'ग्लास ERP · v2.0.2',
+    appSub: 'ग्लास ERP · v2.0.3',
     searchPlaceholder: 'ऑर्डर, पार्टी, ग्लास, रैक खोजें या टाइप करें: 6mm clear 48x36 4',
     quickAdd: '+ नया ऑर्डर',
     navDashboard: 'डैशबोर्ड',
@@ -55,7 +55,7 @@ export const STRINGS: Record<Lang, Record<string, string>> = {
     calculator: 'क्विक कैलकुलेटर',
   },
   'en-IN': {
-    appSub: 'Glass ERP · v2.0.2',
+    appSub: 'Glass ERP · v2.0.3',
     searchPlaceholder: 'Search order, party, glass, rack or type: 6mm clear 48x36 4',
     quickAdd: '+ New Order',
     navDashboard: 'Dashboard',

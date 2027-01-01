@@ -479,7 +479,7 @@ pub fn export_work_order_pdf(
         }
 
         layer.use_text(
-            "Prepared by GlassPulse v2.0.2  |  Checked By: _______________   Driver Sign: _______________",
+            "Prepared by GlassPulse v2.0.3  |  Checked By: _______________   Driver Sign: _______________",
             8.0,
             Mm(14.0),
             Mm(14.0),

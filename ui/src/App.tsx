@@ -25,6 +25,8 @@ import {
   QrCode,
   ArrowUpDown,
   Lock,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { STRINGS, type Lang } from './i18n/strings';
 import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri, pickOpenFile, pickSaveFile } from './lib/api';
@@ -39,6 +41,7 @@ import type {
 } from './lib/types';
 import { CuttingMapSvg } from './components/CuttingMapSvg';
 import { GreenBarChart, TrendLineSvg } from './components/MiniCharts';
+import { EditOrderModal, type EditOrderPayload } from './components/EditOrderModal';
 import { PdfVaultScreen } from './screens/PdfVaultScreen';
 import { WorkOrderScreen } from './screens/WorkOrderScreen';
 import { AnalyticsScreen } from './screens/AnalyticsScreen';
@@ -162,6 +165,10 @@ export default function App() {
   const [noQty, setNoQty] = useState(2);
   const [noSqft, setNoSqft] = useState(12);
 
+  // Full order edit modal (available on EVERY stage)
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [orderEditBusy, setOrderEditBusy] = useState(false);
+
   // Recovery legacy migration path
   const [legacyPath, setLegacyPath] = useState('');
 
@@ -192,6 +199,7 @@ export default function App() {
         searchRef.current?.focus();
       } else if (e.key === 'Escape') {
         setShowNewOrder(false);
+        setEditingOrder(null);
         setQrSvg(null);
       } else if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
@@ -300,6 +308,100 @@ export default function App() {
     }
     setSelectedOrderIds((prev) => prev.filter((id) => !orderIds.includes(id)));
     notify(`${orderIds.length} order(s) → ${newStage}`);
+  };
+
+  const handleSaveEditedOrder = async (payload: EditOrderPayload) => {
+    setOrderEditBusy(true);
+    try {
+      if (isTauri()) {
+        await api.updateOrderFull(payload);
+        await reloadAll();
+      } else {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === payload.order_id
+              ? {
+                  ...o,
+                  order_no: payload.order_no.toUpperCase(),
+                  customer_name: payload.customer_name,
+                  glass_name: payload.glass_name,
+                  thickness_mm: payload.thickness_mm,
+                  qty: payload.qty,
+                  sqft: payload.sqft,
+                  stage: payload.stage,
+                  priority: payload.priority,
+                  polish: payload.polish,
+                  farma_alert: payload.farma_alert,
+                  remarks: payload.remarks,
+                  pieces: payload.pieces.map((p, idx) => ({
+                    id: Date.now() + idx,
+                    order_id: o.id,
+                    sr: p.sr,
+                    height_mm: p.height_mm,
+                    width_mm: p.width_mm,
+                    qty: p.qty,
+                    sqft: p.sqft,
+                    piece_type: p.piece_type,
+                    special: p.special,
+                    polish: p.polish,
+                    bevel_mm: p.bevel_mm,
+                    holes: p.holes,
+                    cutouts: p.cutouts,
+                    frosting: p.frosting,
+                    toughening: p.toughening,
+                    remarks: p.remarks,
+                    stage: payload.sync_piece_stages ? payload.stage : o.stage,
+                    needs_details: p.needs_details,
+                  })),
+                }
+              : o
+          )
+        );
+      }
+      setEditingOrder(null);
+      notify(
+        lang === 'hi'
+          ? `ऑर्डर #${payload.order_no} सफलतापूर्वक अपडेट हुआ`
+          : `Order #${payload.order_no} updated!`
+      );
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setOrderEditBusy(false);
+    }
+  };
+
+  const handleDeleteOrders = async (orderIds: number[], label?: string) => {
+    if (orderIds.length === 0) return;
+    const msg =
+      lang === 'hi'
+        ? label
+          ? `क्या आप वाकई ऑर्डर #${label} को डिलीट करना चाहते हैं?`
+          : `क्या आप वाकई चुने गए ${orderIds.length} ऑर्डर डिलीट करना चाहते हैं?`
+        : label
+          ? `Delete order #${label}? This cannot be undone.`
+          : `Delete ${orderIds.length} selected order(s)? This cannot be undone.`;
+    if (!window.confirm(msg)) return;
+    setOrderEditBusy(true);
+    try {
+      if (isTauri()) {
+        await api.deleteOrders(orderIds);
+        await reloadAll();
+      } else {
+        setOrders((prev) => prev.filter((o) => !orderIds.includes(o.id)));
+      }
+      setSelectedOrderIds((prev) => prev.filter((id) => !orderIds.includes(id)));
+      setEditingOrder((cur) => (cur && orderIds.includes(cur.id) ? null : cur));
+      notify(
+        lang === 'hi'
+          ? `${orderIds.length} ऑर्डर डिलीट हो गए`
+          : `Deleted ${orderIds.length} order(s)`
+      );
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setOrderEditBusy(false);
+    }
   };
 
   // Actions
@@ -832,6 +934,13 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => handleDeleteOrders(selectedOrderIds)}
+                    >
+                      <Trash2 size={13} /> {lang === 'hi' ? 'चुने डिलीट करें' : 'Delete Selected'}
+                    </button>
+                    <button
+                      type="button"
                       className="btn btn-sm"
                       onClick={() => setSelectedOrderIds([])}
                     >
@@ -884,9 +993,25 @@ export default function App() {
                                 ))}
                               </select>
                             </div>
-                            <div className="row-flex mt-12">
-                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)}>
-                                <AlertTriangle size={12} /> {t('logBreakage')}
+                            <div className="row-flex mt-12" style={{ flexWrap: 'wrap', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setEditingOrder(o)}
+                                title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
+                              >
+                                <Pencil size={12} /> {lang === 'hi' ? 'एडिट' : 'Edit'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => handleDeleteOrders([o.id], o.order_no)}
+                                title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                              <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
+                                <AlertTriangle size={12} />
                               </button>
                             </div>
                           </div>
@@ -985,7 +1110,25 @@ export default function App() {
                             </select>
                           </td>
                           <td>
-                            <div className="row-flex">
+                            <div className="row-flex" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setEditingOrder(o)}
+                                title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
+                                aria-label={`Edit order ${o.order_no}`}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => handleDeleteOrders([o.id], o.order_no)}
+                                title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
+                                aria-label={`Delete order ${o.order_no}`}
+                              >
+                                <Trash2 size={13} />
+                              </button>
                               <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
                                 <AlertTriangle size={13} />
                               </button>
@@ -1471,6 +1614,19 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full Edit / Modify Order Modal (usable from EVERY stage) */}
+      {editingOrder && (
+        <EditOrderModal
+          order={editingOrder}
+          stages={ALL_STAGES}
+          lang={lang}
+          busy={orderEditBusy}
+          onClose={() => setEditingOrder(null)}
+          onSave={handleSaveEditedOrder}
+          onDelete={(ord) => handleDeleteOrders([ord.id], ord.order_no)}
+        />
       )}
 
       {/* QR Sticker Preview Modal */}

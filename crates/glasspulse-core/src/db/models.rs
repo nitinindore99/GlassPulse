@@ -94,6 +94,24 @@ pub struct NewPieceInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateOrderInput {
+    pub order_id: i64,
+    pub order_no: String,
+    pub customer_name: String,
+    pub glass_name: String,
+    pub thickness_mm: f64,
+    pub qty: i64,
+    pub sqft: f64,
+    pub stage: String,
+    pub priority: String,
+    pub polish: String,
+    pub farma_alert: String,
+    pub remarks: String,
+    pub pieces: Vec<NewPieceInput>,
+    pub sync_piece_stages: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rack {
     pub id: i64,
     pub rack_code: String,

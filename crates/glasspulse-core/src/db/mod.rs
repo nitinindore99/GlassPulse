@@ -604,6 +604,240 @@ impl GlassPulseDb {
         Ok(deleted)
     }
 
+    /// Full order header + pieces edit usable from ANY production stage.
+    /// Logs every changed field into `edit_audit_logs` and recalculates totals from pieces when provided.
+    pub fn update_order_full(&mut self, input: &UpdateOrderInput) -> Result<()> {
+        let order_no = input.order_no.trim().to_uppercase();
+        let customer = input.customer_name.trim().to_string();
+        let glass = input.glass_name.trim().to_string();
+        if order_no.is_empty() || customer.is_empty() || glass.is_empty() {
+            return Err(GlassPulseError::Validation(
+                "Order No, Party Name, and Glass Name are required.".into(),
+            ));
+        }
+
+        let ts = now_iso();
+        let today = today_iso();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let old: Option<(String, String, String, f64, i64, f64, String, String, String, String, String)> = tx
+            .query_row(
+                "SELECT order_no, customer_name, glass_name, thickness_mm, qty, sqft,
+                        stage, COALESCE(priority,'NORMAL'), polish, farma_alert, remarks
+                 FROM orders WHERE id = ?1",
+                params![input.order_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((
+            old_ord_no,
+            old_cust,
+            old_glass,
+            old_mm,
+            old_qty,
+            old_sqft,
+            old_stage,
+            old_prio,
+            old_pol,
+            old_farma,
+            old_rem,
+        )) = old
+        else {
+            return Err(GlassPulseError::NotFound(format!(
+                "Order #{} not found",
+                input.order_id
+            )));
+        };
+
+        let stage = if input.stage.trim().is_empty() {
+            old_stage.clone()
+        } else {
+            input.stage.trim().to_uppercase()
+        };
+        let priority = if input.priority.trim().is_empty() {
+            old_prio.clone()
+        } else {
+            input.priority.trim().to_uppercase()
+        };
+        let polish = input.polish.trim().to_string();
+        let farma_alert = input.farma_alert.trim().to_string();
+        let remarks = input.remarks.trim().to_string();
+
+        let (new_qty, new_sqft) = if !input.pieces.is_empty() {
+            let q: i64 = input.pieces.iter().map(|p| p.qty.max(1)).sum();
+            let sf: f64 = input
+                .pieces
+                .iter()
+                .map(|p| {
+                    if p.sqft > 0.0 {
+                        p.sqft
+                    } else {
+                        round2(((p.height_mm * p.width_mm) / MM2_TO_SQFT_DIV) * p.qty.max(1) as f64)
+                    }
+                })
+                .sum();
+            (q, round2(sf))
+        } else {
+            (input.qty.max(0), round2(input.sqft.max(0.0)))
+        };
+
+        let is_closed = CLOSED_STAGES.iter().any(|c| *c == stage);
+        let is_cut = stage == STAGE_CUTTING_DONE
+            || READY_STAGES.iter().any(|r| *r == stage)
+            || is_closed;
+        let cut_sql = if is_cut {
+            "CASE WHEN cut_date = '' THEN ?12 ELSE cut_date END"
+        } else {
+            "cut_date"
+        };
+        let comp_sql = if is_closed {
+            "CASE WHEN completed_at = '' THEN ?13 ELSE completed_at END"
+        } else {
+            "''"
+        };
+
+        tx.execute(
+            "INSERT OR IGNORE INTO customers(canonical_name, created_at) VALUES(?1, ?2)",
+            params![customer, ts],
+        )?;
+
+        tx.execute(
+            &format!(
+                "UPDATE orders SET
+                    order_no = ?1, customer_name = ?2, glass_name = ?3, thickness_mm = ?4,
+                    qty = ?5, sqft = ?6, stage = ?7, priority = ?8, polish = ?9,
+                    farma_alert = ?10, remarks = ?11, cut_date = {}, completed_at = {},
+                    updated_at = ?13
+                 WHERE id = ?14",
+                cut_sql, comp_sql
+            ),
+            params![
+                order_no,
+                customer,
+                glass,
+                input.thickness_mm,
+                new_qty,
+                new_sqft,
+                stage,
+                priority,
+                polish,
+                farma_alert,
+                remarks,
+                today,
+                ts,
+                input.order_id,
+            ],
+        )?;
+
+        // Audit changed header fields
+        let diffs: Vec<(&str, String, String)> = vec![
+            ("order_no", old_ord_no, order_no.clone()),
+            ("customer_name", old_cust, customer),
+            ("glass_name", old_glass, glass),
+            ("thickness_mm", format!("{:.1}", old_mm), format!("{:.1}", input.thickness_mm)),
+            ("qty", old_qty.to_string(), new_qty.to_string()),
+            ("sqft", format!("{:.2}", old_sqft), format!("{:.2}", new_sqft)),
+            ("stage", old_stage.clone(), stage.clone()),
+            ("priority", old_prio, priority),
+            ("polish", old_pol, polish.clone()),
+            ("farma_alert", old_farma, farma_alert),
+            ("remarks", old_rem, remarks),
+        ];
+        for (field, ov, nv) in diffs {
+            if ov != nv {
+                tx.execute(
+                    "INSERT INTO edit_audit_logs(changed_at, record_table, record_id, order_no, field_name, old_value, new_value, context)
+                     VALUES(?1, 'orders', ?2, ?3, ?4, ?5, ?6, 'Full Order Edit')",
+                    params![ts, input.order_id, order_no, field, ov, nv],
+                )?;
+            }
+        }
+
+        if stage != old_stage {
+            tx.execute(
+                "INSERT INTO order_status_history(order_id, order_no, from_stage, to_stage, stage_group, changed_at, remarks)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'Stage changed via Edit Order modal')",
+                params![input.order_id, order_no, old_stage, stage, stage_group(&stage), ts],
+            )?;
+        }
+
+        // Preserve existing per-piece stages by sr if not syncing
+        let mut prev_stages: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        {
+            let mut st = tx.prepare("SELECT sr, stage FROM order_pieces WHERE order_id = ?1")?;
+            let rows = st.query_map(params![input.order_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows.flatten() {
+                prev_stages.insert(row.0, row.1);
+            }
+        }
+        tx.execute("DELETE FROM order_pieces WHERE order_id = ?1", params![input.order_id])?;
+        for (i, p) in input.pieces.iter().enumerate() {
+            let sr = if p.sr.trim().is_empty() {
+                (i + 1).to_string()
+            } else {
+                p.sr.trim().to_string()
+            };
+            let sf = if p.sqft > 0.0 {
+                round2(p.sqft)
+            } else {
+                round2(((p.height_mm * p.width_mm) / MM2_TO_SQFT_DIV) * p.qty.max(1) as f64)
+            };
+            let p_stage = if input.sync_piece_stages {
+                stage.clone()
+            } else {
+                prev_stages.get(&sr).cloned().unwrap_or_else(|| stage.clone())
+            };
+            tx.execute(
+                "INSERT INTO order_pieces(
+                    order_id, sr, height_mm, width_mm, qty, sqft, piece_type, special, polish,
+                    bevel_mm, holes, cutouts, frosting, toughening, remarks, stage, needs_details, updated_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                params![
+                    input.order_id,
+                    sr,
+                    p.height_mm,
+                    p.width_mm,
+                    p.qty.max(1),
+                    sf,
+                    if p.piece_type.is_empty() { "BL" } else { &p.piece_type },
+                    p.special,
+                    if p.polish.is_empty() { &polish } else { &p.polish },
+                    p.bevel_mm,
+                    p.holes,
+                    p.cutouts,
+                    if p.frosting { 1 } else { 0 },
+                    if p.toughening { 1 } else { 0 },
+                    p.remarks,
+                    p_stage,
+                    if p.needs_details { 1 } else { 0 },
+                    ts,
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
     // --------------------------------------------------------
     // BREAKAGE & 1-CLICK PRIORITY REMAKE QUEUE (PILLAR A.5)
     // --------------------------------------------------------
@@ -1660,5 +1894,119 @@ mod tests {
         assert_eq!(db.list_remnants(true).unwrap().len(), 0);
         db.restore_backup(&bkp).unwrap();
         assert_eq!(db.list_remnants(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn update_order_full_recalculates_and_audits() {
+        let mut db = GlassPulseDb::open_in_memory().unwrap();
+        let ord_id = db
+            .add_order(&NewOrderInput {
+                order_no: "ORD-500".into(),
+                pi_no: "".into(),
+                customer_name: "Test Party".into(),
+                glass_name: "6MM CLEAR".into(),
+                thickness_mm: 6.0,
+                qty: 1,
+                sqft: 10.0,
+                stage: STAGE_PENDING_CUTTING.into(),
+                priority: "NORMAL".into(),
+                polish: "CEP".into(),
+                source: "PDF Vault".into(),
+                order_date: "2027-01-01".into(),
+                farma_alert: "".into(),
+                remarks: "".into(),
+                pdf_path: "".into(),
+                is_recut: false,
+                parent_order_no: "".into(),
+                pieces: vec![NewPieceInput {
+                    sr: "1".into(),
+                    height_mm: 1000.0,
+                    width_mm: 500.0,
+                    qty: 1,
+                    sqft: 0.0,
+                    piece_type: "BL".into(),
+                    special: "".into(),
+                    polish: "CEP".into(),
+                    bevel_mm: 0.0,
+                    holes: 0,
+                    cutouts: 0,
+                    frosting: false,
+                    toughening: false,
+                    remarks: "".into(),
+                    needs_details: false,
+                }],
+            })
+            .unwrap();
+
+        // Update order to AT GOVIND with 2 pieces while preserving sr=1 stage when sync_piece_stages=false
+        db.update_order_full(&UpdateOrderInput {
+            order_id: ord_id,
+            order_no: "ORD-500A".into(),
+            customer_name: "Test Party Updated".into(),
+            glass_name: "8MM EXTRA CLEAR".into(),
+            thickness_mm: 8.0,
+            qty: 0,
+            sqft: 0.0,
+            stage: "AT GOVIND".into(),
+            priority: "URGENT".into(),
+            polish: "Bevel".into(),
+            farma_alert: "Arch".into(),
+            remarks: "Modified on shop floor".into(),
+            pieces: vec![
+                NewPieceInput {
+                    sr: "1".into(),
+                    height_mm: 1000.0,
+                    width_mm: 500.0,
+                    qty: 2,
+                    sqft: 0.0,
+                    piece_type: "BL".into(),
+                    special: "".into(),
+                    polish: "Bevel".into(),
+                    bevel_mm: 0.0,
+                    holes: 2,
+                    cutouts: 1,
+                    frosting: false,
+                    toughening: false,
+                    remarks: "Updated".into(),
+                    needs_details: false,
+                },
+                NewPieceInput {
+                    sr: "2".into(),
+                    height_mm: 600.0,
+                    width_mm: 400.0,
+                    qty: 1,
+                    sqft: 0.0,
+                    piece_type: "BL".into(),
+                    special: "".into(),
+                    polish: "CEP".into(),
+                    bevel_mm: 0.0,
+                    holes: 0,
+                    cutouts: 0,
+                    frosting: false,
+                    toughening: false,
+                    remarks: "Added".into(),
+                    needs_details: false,
+                },
+            ],
+            sync_piece_stages: false,
+        })
+        .unwrap();
+
+        let ords = db.list_orders(true, true).unwrap();
+        let o = ords.iter().find(|x| x.id == ord_id).unwrap();
+        assert_eq!(o.order_no, "ORD-500A");
+        assert_eq!(o.customer_name, "Test Party Updated");
+        assert_eq!(o.stage, "AT GOVIND");
+        assert_eq!(o.priority, "URGENT");
+        assert_eq!(o.qty, 3);
+        assert_eq!(o.pieces.len(), 2);
+        assert_eq!(o.pieces[0].stage, STAGE_PENDING_CUTTING);
+        assert_eq!(o.pieces[1].stage, "AT GOVIND");
+        assert_eq!(o.pieces[0].holes, 2);
+        assert_eq!(o.pieces[0].cutouts, 1);
+
+        let logs = db.list_audit_logs(50).unwrap();
+        assert!(logs.iter().any(|l| l.field_name == "order_no" && l.new_value == "ORD-500A"));
+        assert!(logs.iter().any(|l| l.field_name == "stage" && l.new_value == "AT GOVIND"));
     }
 }

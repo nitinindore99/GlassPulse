@@ -8,7 +8,7 @@ use glasspulse_core::config::AppConfig;
 use glasspulse_core::db::{
     AuditLogEntry, BackupInfo, BreakageLog, Customer, DashboardKpis, ExcelImportSummary, GlassPulseDb,
     GlobalSearchHit, InventoryItem, NewOrderInput, NotificationItem, Order, PartyRateCard, PdfVaultItem,
-    Rack, Remnant, StockMovement, WorkOrder,
+    Rack, Remnant, StockMovement, UpdateOrderInput, WorkOrder,
 };
 use glasspulse_core::security::file_sha256;
 use glasspulse_core::integrations::{
@@ -19,7 +19,7 @@ use glasspulse_core::optimizer::{
     confirm_cut_plan, optimize_cut_plan, undo_cut_plan, CutPieceRequest, CutPlanResult,
     OptimizerSettings, StockSheetOption,
 };
-use glasspulse_core::parser::{extract_pdf_text, parse_excel_non_locking, parse_order_text, ParsedDocument, ParsedExcelWorkbook};
+use glasspulse_core::parser::{parse_excel_non_locking, parse_pdf_file_smart, ParsedDocument, ParsedExcelWorkbook};
 use glasspulse_core::wms::{compute_low_stock_alerts, compute_rack_utilization, generate_qr_svg, LowStockAlert, RackUtilization};
 use glasspulse_core::{PRODUCT_NAME, PRODUCT_VERSION};
 use serde::Serialize;
@@ -109,6 +109,11 @@ pub fn list_orders(
 #[tauri::command]
 pub fn add_order(state: State<'_, AppState>, input: NewOrderInput) -> Result<i64, String> {
     state.db.lock().map_err(map_err)?.add_order(&input).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_order_full(state: State<'_, AppState>, input: UpdateOrderInput) -> Result<(), String> {
+    state.db.lock().map_err(map_err)?.update_order_full(&input).map_err(map_err)
 }
 
 #[tauri::command]
@@ -345,19 +350,17 @@ pub fn parse_pdf_file(
     manual_mode: bool,
 ) -> Result<ParsedDocument, String> {
     let p = PathBuf::from(&path);
-    let txt = extract_pdf_text(&p).map_err(map_err)?;
     let cfg = state.cfg.lock().map_err(map_err)?.clone();
     let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
-    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    Ok(parse_order_text(
-        &txt,
-        fname,
+    parse_pdf_file_smart(
+        &p,
         manual_mode,
         &cfg.always_cut_here_keywords,
         &cfg.self_cut_exclusions,
         cfg.apply_exclusions_to_all_firms,
         &inv,
-    ))
+    )
+    .map_err(map_err)
 }
 
 #[tauri::command]

@@ -51,6 +51,7 @@ export const api = {
   listOrders: (includeClosed = true, includePieces = true) =>
     call<Order[]>('list_orders', { includeClosed, includePieces }),
   addOrder: (input: unknown) => call<number>('add_order', { input }),
+  updateOrderFull: (input: unknown) => call<void>('update_order_full', { input }),
   updateOrdersStage: (orderIds: number[], newStage: string, syncPieces = true, remarks = '') =>
     call<number>('update_orders_stage', { orderIds, newStage, syncPieces, remarks }),
   deleteOrders: (orderIds: number[]) => call<number>('delete_orders', { orderIds }),

@@ -1,3 +1,5 @@
+pub mod layout;
+
 use crate::catalog::{
     evaluate_cut_here_glass, extract_thickness_mm, glasses_strictly_compatible, round2,
     short_glass_label, MM2_TO_SQFT_DIV,
@@ -406,6 +408,151 @@ pub fn extract_pdf_text(path: &Path) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// Smart non-locking PDF order parser:
+/// 1. Extracts `(page, x, y)` positioned words directly from PDF content streams.
+/// 2. Checks app-generated / commercial-PI guardrails (unless `manual_mode` or explicit Job Card).
+/// 3. Uses coordinate-aware parser (`layout::parse_positioned_jobcard`) for Mayur sectioned
+///    and Variety tabular Crystal Reports PDFs.
+/// 4. Falls back to flat-text `parse_order_text` for generic work orders or other layouts.
+pub fn parse_pdf_file_smart(
+    path: &Path,
+    manual_mode: bool,
+    always_cut_csv: &str,
+    skip_csv: &str,
+    apply_exclusions_all: bool,
+    inventory: &[InventoryItem],
+) -> Result<ParsedDocument> {
+    if !path.exists() {
+        return Err(GlassPulseError::NotFound(format!(
+            "PDF not found: {}",
+            path.display()
+        )));
+    }
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let words = layout::extract_pdf_positioned_words(path).unwrap_or_default();
+
+    if !words.is_empty() {
+        let rows = layout::group_words_into_rows(&words, 4.5);
+        let pos_text = rows
+            .iter()
+            .map(|r| {
+                r.words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pos_upper = pos_text.to_uppercase();
+        let pos_compact = pos_upper.replace(' ', "");
+        let fname_u = fname.to_uppercase();
+
+        for marker in [
+            "CUTTING TEAM SLIP",
+            "MODERN DISPATCH WORK ORDER",
+            "2D CUTTING PLAN",
+            "GLASSPULSE AUTO-CAPTURE TEST",
+            "NITOMATION AUTO-CAPTURE TEST",
+            "NIT CORE AUTO-CAPTURE TEST",
+        ] {
+            if pos_upper.contains(marker) {
+                return Ok(ParsedDocument {
+                    doc_type: "APP_GENERATED".into(),
+                    blocked_reason: format!("App-generated document ({})", marker),
+                    order_no: String::new(),
+                    customer_name: String::new(),
+                    order_date: String::new(),
+                    firm: String::new(),
+                    glass_summary: String::new(),
+                    total_qty: 0,
+                    total_sqft: 0.0,
+                    sections: Vec::new(),
+                });
+            }
+        }
+
+        let is_explicit_jobcard = pos_upper.contains("[GLASS")
+            || pos_upper.contains("ACTUAL (MM)")
+            || pos_compact.contains("ACTUAL(MM)")
+            || pos_upper.contains("ACTUAL (INCH)")
+            || pos_compact.contains("ACTUAL(INCH)")
+            || pos_upper.contains("JOB CARD")
+            || pos_upper.contains("JOB WORK ORDER");
+
+        if !manual_mode && !is_explicit_jobcard {
+            for kw in [
+                "PROFORMA INVOICE",
+                "PERFORMA INVOICE",
+                "QUOTATION",
+                "ESTIMATE",
+                "TAX INVOICE",
+                "SALES APPROVAL",
+                "S APPROVAL",
+                "APPROVAL SHEET",
+                "APPROVAL SLIP",
+                "APPROVAL COPY",
+            ] {
+                if pos_upper.contains(kw) || fname_u.contains(kw) {
+                    return Ok(ParsedDocument {
+                        doc_type: "BLOCKED_PI".into(),
+                        blocked_reason: format!("Filtered out commercial document ({})", kw),
+                        order_no: String::new(),
+                        customer_name: String::new(),
+                        order_date: String::new(),
+                        firm: String::new(),
+                        glass_summary: String::new(),
+                        total_qty: 0,
+                        total_sqft: 0.0,
+                        sections: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        if let Some(doc) = layout::parse_positioned_jobcard(
+            &words,
+            fname,
+            always_cut_csv,
+            skip_csv,
+            apply_exclusions_all,
+            inventory,
+        ) {
+            if !doc.sections.is_empty() {
+                return Ok(doc);
+            }
+        }
+
+        // Fall back to flat text extraction if layout parser didn't find sections
+        let flat_txt = extract_pdf_text(path).unwrap_or_default();
+        let chosen_txt = if flat_txt.trim().is_empty() {
+            pos_text
+        } else {
+            flat_txt
+        };
+        return Ok(parse_order_text(
+            &chosen_txt,
+            fname,
+            manual_mode,
+            always_cut_csv,
+            skip_csv,
+            apply_exclusions_all,
+            inventory,
+        ));
+    }
+
+    let txt = extract_pdf_text(path)?;
+    Ok(parse_order_text(
+        &txt,
+        fname,
+        manual_mode,
+        always_cut_csv,
+        skip_csv,
+        apply_exclusions_all,
+        inventory,
+    ))
 }
 
 /// Classify & parse extracted order/job card text (fixes Audit Bugs #3, #5, #6, #7, #8!).

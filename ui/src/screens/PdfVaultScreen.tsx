@@ -238,35 +238,61 @@ export const PdfVaultScreen: React.FC<Props> = ({ lang, onNotify, onDataChanged 
                   </tr>
                 </thead>
                 <tbody>
-                  {parsed.sections.map((sec, i) => (
-                    <tr key={`${sec.glass_name}-${i}`}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={!!selectedSecs[i]}
-                          onChange={(e) =>
-                            setSelectedSecs((prev) => ({ ...prev, [i]: e.target.checked }))
-                          }
-                          aria-label={`Select section ${sec.glass_name}`}
-                        />
-                      </td>
-                      <td>
-                        <strong>{sec.normalized_label || sec.glass_name}</strong>
-                        <div className="small muted">{sec.pieces.length} piece rows · {sec.polish}</div>
-                      </td>
-                      <td className="num">{sec.total_qty}</td>
-                      <td className="num">{sec.total_sqft.toFixed(2)}</td>
-                      <td>
-                        <span className={`badge ${sec.stock_matched_qty > 0 ? 'badge-green' : 'badge-warn'}`}>
-                          {sec.stock_matched_qty > 0 ? `${sec.stock_matched_qty} Sheets` : 'No Exact Match'}
-                        </span>
-                      </td>
-                      <td className="small">
-                        {sec.farma_alert && <span className="badge badge-danger" style={{ marginRight: 6 }}>{sec.farma_alert}</span>}
-                        <span className="muted">{sec.cut_here_reason}</span>
-                      </td>
-                    </tr>
-                  ))}
+                  {parsed.sections.map((sec, i) => {
+                    const totHoles = sec.pieces.reduce((a, p) => a + (p.holes || 0), 0);
+                    const totCo = sec.pieces.reduce((a, p) => a + (p.cutouts || 0), 0);
+                    return (
+                      <React.Fragment key={`${sec.glass_name}-${i}`}>
+                        <tr>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={!!selectedSecs[i]}
+                              onChange={(e) =>
+                                setSelectedSecs((prev) => ({ ...prev, [i]: e.target.checked }))
+                              }
+                              aria-label={`Select section ${sec.glass_name}`}
+                            />
+                          </td>
+                          <td>
+                            <strong>{sec.normalized_label || sec.glass_name}</strong>
+                            <div className="small muted">
+                              {sec.glass_name} · {sec.pieces.length} rows · {sec.polish}
+                              {totHoles > 0 ? ` · ${totHoles} holes` : ''}
+                              {totCo > 0 ? ` · ${totCo} CO` : ''}
+                            </div>
+                          </td>
+                          <td className="num">{sec.total_qty}</td>
+                          <td className="num">{sec.total_sqft.toFixed(2)}</td>
+                          <td>
+                            <span className={`badge ${sec.stock_matched_qty > 0 ? 'badge-green' : 'badge-warn'}`}>
+                              {sec.stock_matched_qty > 0 ? `${sec.stock_matched_qty} Sheets` : 'No Exact Match'}
+                            </span>
+                          </td>
+                          <td className="small">
+                            {sec.farma_alert && <span className="badge badge-danger" style={{ marginRight: 6 }}>{sec.farma_alert}</span>}
+                            <span className="muted">{sec.cut_here_reason}</span>
+                          </td>
+                        </tr>
+                        {sec.pieces.length > 0 && (
+                          <tr>
+                            <td colSpan={6} style={{ padding: '6px 14px 10px 44px', background: 'var(--surface-subtle)' }}>
+                              <div className="row-flex" style={{ flexWrap: 'wrap', gap: 6 }}>
+                                {sec.pieces.map((p, pi) => (
+                                  <span key={`${p.sr}-${pi}`} className="badge tabular" style={{ fontWeight: 500 }}>
+                                    #{p.sr}: {Math.round(p.width_mm)}×{Math.round(p.height_mm)}mm ×{p.qty}
+                                    {p.holes > 0 ? ` · ${p.holes}H` : ''}
+                                    {p.cutouts > 0 ? ` · ${p.cutouts}CO` : ''}
+                                    {p.remarks ? ` (${p.remarks})` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
