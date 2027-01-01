@@ -56,13 +56,21 @@ pub fn get_app_meta(state: State<'_, AppState>) -> Result<AppMeta, String> {
     })
 }
 
+const LOCKED_SHOP_NAME: &str = "GlassPulse Glass Studio";
+const LOCKED_GITHUB_REPO: &str = "nitinindore99/GlassPulse";
+
 #[tauri::command]
 pub fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
-    Ok(state.cfg.lock().map_err(map_err)?.clone())
+    let mut cfg = state.cfg.lock().map_err(map_err)?.clone();
+    cfg.shop_name = LOCKED_SHOP_NAME.into();
+    cfg.github_repo = LOCKED_GITHUB_REPO.into();
+    Ok(cfg)
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, cfg: AppConfig) -> Result<(), String> {
+pub fn save_config(state: State<'_, AppState>, mut cfg: AppConfig) -> Result<(), String> {
+    cfg.shop_name = LOCKED_SHOP_NAME.into();
+    cfg.github_repo = LOCKED_GITHUB_REPO.into();
     cfg.save_atomic(&state.config_path).map_err(map_err)?;
     *state.cfg.lock().map_err(map_err)? = cfg;
     Ok(())
@@ -467,12 +475,11 @@ pub fn build_mobile_sync_json(state: State<'_, AppState>) -> Result<serde_json::
 }
 
 #[tauri::command]
-pub async fn check_github_update(state: State<'_, AppState>) -> Result<ReleaseInfo, String> {
-    let repo = {
-        let cfg = state.cfg.lock().map_err(map_err)?;
-        cfg.github_repo.clone()
-    };
-    let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
+pub async fn check_github_update(_state: State<'_, AppState>) -> Result<ReleaseInfo, String> {
+    let url = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        LOCKED_GITHUB_REPO
+    );
     let client = reqwest::Client::builder()
         .user_agent("GlassPulse-Updater/2.0")
         .build()

@@ -6,7 +6,6 @@ import {
   Truck,
   Scissors,
   Boxes,
-  ReceiptIndianRupee,
   BarChart3,
   DatabaseBackup,
   Settings,
@@ -25,6 +24,7 @@ import {
   PanelLeftOpen,
   QrCode,
   ArrowUpDown,
+  Lock,
 } from 'lucide-react';
 import { STRINGS, type Lang } from './i18n/strings';
 import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri } from './lib/api';
@@ -47,18 +47,61 @@ type Route =
   | 'wo'
   | 'optimizer'
   | 'inventory'
-  | 'billing'
   | 'analytics'
   | 'recovery'
   | 'settings';
 
-const STAGE_COLS = [
-  { key: 'PENDING AT CUTTING', labelHi: 'नया / कटिंग पेंडिंग', labelEn: 'Pending Cut' },
-  { key: 'AT GOVIND', labelHi: 'प्रोसेसिंग / बेवलिंग', labelEn: 'Processing' },
-  { key: 'CUTTING DONE', labelHi: 'कटिंग पूरी', labelEn: 'Cutting Done' },
-  { key: 'READY TO DISPATCH', labelHi: 'जाँच / तैयार', labelEn: 'Ready' },
-  { key: 'DISPATCHED', labelHi: 'डिस्पैच', labelEn: 'Dispatched' },
+type StageGroup = 'ALL' | 'PENDING' | 'PROCESSING' | 'READY' | 'CLOSED';
+
+const LOCKED_SHOP_NAME = 'GlassPulse Glass Studio';
+const LOCKED_GITHUB_REPO = 'nitinindore99/GlassPulse';
+const LOCKED_DEVELOPER_INFO = 'Nithin Rajput | nitinindore99@gmail.com | +91 97531 10099';
+
+const PENDING_STAGES = ['PENDING AT CUTTING'] as const;
+const PROCESSING_STAGES = [
+  'AT GOVIND',
+  'AT SHANKAR',
+  'AT GAFFAR',
+  'AT SOURABH',
+  'AT LAVKUSH',
+  'CUTTING DONE',
+] as const;
+const READY_STAGES = [
+  'READY TO DISPATCH',
+  'READY TO PICKUP',
+  'READY TO SEND PLANT',
+] as const;
+const CLOSED_STAGES = [
+  'DELIVERED',
+  'DISPATCHED',
+  'SENT TO PLANT',
+  'ORDER REJECTED',
+] as const;
+
+const ALL_STAGES: { key: string; group: Exclude<StageGroup, 'ALL'>; labelHi: string; labelEn: string }[] = [
+  { key: 'PENDING AT CUTTING', group: 'PENDING', labelHi: 'कटिंग पेंडिंग', labelEn: 'Pending at Cutting' },
+  { key: 'AT GOVIND', group: 'PROCESSING', labelHi: 'गोविंद के पास', labelEn: 'At Govind' },
+  { key: 'AT SHANKAR', group: 'PROCESSING', labelHi: 'शंकर के पास', labelEn: 'At Shankar' },
+  { key: 'AT GAFFAR', group: 'PROCESSING', labelHi: 'गफ्फार के पास', labelEn: 'At Gaffar' },
+  { key: 'AT SOURABH', group: 'PROCESSING', labelHi: 'सौरभ के पास', labelEn: 'At Sourabh' },
+  { key: 'AT LAVKUSH', group: 'PROCESSING', labelHi: 'लवकुश के पास', labelEn: 'At Lavkush' },
+  { key: 'CUTTING DONE', group: 'PROCESSING', labelHi: 'कटिंग पूरी', labelEn: 'Cutting Done' },
+  { key: 'READY TO DISPATCH', group: 'READY', labelHi: 'डिस्पैच के लिए तैयार', labelEn: 'Ready to Dispatch' },
+  { key: 'READY TO PICKUP', group: 'READY', labelHi: 'पिकअप के लिए तैयार', labelEn: 'Ready to Pickup' },
+  { key: 'READY TO SEND PLANT', group: 'READY', labelHi: 'प्लांट भेजने को तैयार', labelEn: 'Ready to Send Plant' },
+  { key: 'DELIVERED', group: 'CLOSED', labelHi: 'डिलीवर हो गया', labelEn: 'Delivered' },
+  { key: 'DISPATCHED', group: 'CLOSED', labelHi: 'डिस्पैच हो गया', labelEn: 'Dispatched' },
+  { key: 'SENT TO PLANT', group: 'CLOSED', labelHi: 'प्लांट भेजा गया', labelEn: 'Sent to Plant' },
+  { key: 'ORDER REJECTED', group: 'CLOSED', labelHi: 'ऑर्डर रिजेक्ट', labelEn: 'Order Rejected' },
 ];
+
+function getStageGroup(stage: string): Exclude<StageGroup, 'ALL'> {
+  const s = stage.trim().toUpperCase();
+  if ((PROCESSING_STAGES as readonly string[]).includes(s)) return 'PROCESSING';
+  if ((READY_STAGES as readonly string[]).includes(s)) return 'READY';
+  if ((CLOSED_STAGES as readonly string[]).includes(s)) return 'CLOSED';
+  return 'PENDING';
+}
 
 export default function App() {
   const [route, setRoute] = useState<Route>('dashboard');
@@ -84,8 +127,12 @@ export default function App() {
   const [cfg, setCfg] = useState<AppConfig | null>(null);
   const [liveConnected, setLiveConnected] = useState(false);
 
-  // Orders view state
+  // Orders view state (all 14 Nitomation stages preserved!)
   const [orderView, setOrderView] = useState<'table' | 'kanban'>('table');
+  const [stageGroupFilter, setStageGroupFilter] = useState<StageGroup>('ALL');
+  const [subStageFilter, setSubStageFilter] = useState<string>('ALL');
+  const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
+  const [bulkStage, setBulkStage] = useState<string>('CUTTING DONE');
   const [sortCol, setSortCol] = useState<'order_no' | 'customer_name' | 'sqft' | 'qty'>('order_no');
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -104,17 +151,6 @@ export default function App() {
   const [qrSvg, setQrSvg] = useState<string | null>(null);
   const [qrLabel, setQrLabel] = useState('');
 
-  // Quick Billing estimator
-  const [qWidth, setQWidth] = useState(900);
-  const [qHeight, setQHeight] = useState(600);
-  const [qQty, setQQty] = useState(4);
-  const [qRate, setQRate] = useState(72);
-  const [qSlab, setQSlab] = useState(6);
-  const [qMinSf, setQMinSf] = useState(2);
-  const [qGst, setQGst] = useState(18);
-  const [qIgst, setQIgst] = useState(false);
-  const [qEdgeRate, setQEdgeRate] = useState(12);
-
   // Quick new order modal
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [noOrderNo, setNoOrderNo] = useState('');
@@ -123,9 +159,7 @@ export default function App() {
   const [noQty, setNoQty] = useState(2);
   const [noSqft, setNoSqft] = useState(12);
 
-  // Settings quick local state
-  const [sRepo, setSRepo] = useState('nitinindore99/GlassPulse');
-  const [sShop, setSShop] = useState('GlassPulse Glass Studio');
+  // Recovery legacy migration path
   const [legacyPath, setLegacyPath] = useState('');
 
   const t = (key: string) => STRINGS[lang][key] ?? key;
@@ -147,7 +181,7 @@ export default function App() {
     }
   }, [theme]);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+1..9, Esc)
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Esc)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -183,8 +217,6 @@ export default function App() {
       setCfg(loadedCfg);
       setLang(loadedCfg.language === 'en-IN' ? 'en-IN' : 'hi');
       setTheme(loadedCfg.theme === 'dark' ? 'dark' : 'light');
-      setSRepo(loadedCfg.github_repo);
-      setSShop(loadedCfg.shop_name);
       setOptKerf(loadedCfg.opt_kerf_mm);
       setOptTrim(loadedCfg.opt_trim_mm);
       setLiveConnected(true);
@@ -204,51 +236,68 @@ export default function App() {
   const breakageCount = orders.filter((o) => o.is_recut || o.priority === 'REMAKE').length;
   const breakageRate = orders.length ? ((breakageCount / orders.length) * 100).toFixed(1) : '0.0';
 
+  const stageCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const s of ALL_STAGES) map[s.key] = 0;
+    for (const o of orders) {
+      const k = o.stage.trim().toUpperCase();
+      map[k] = (map[k] ?? 0) + 1;
+    }
+    return map;
+  }, [orders]);
+
+  const groupCounts = useMemo(
+    () => ({
+      ALL: orders.length,
+      PENDING: orders.filter((o) => getStageGroup(o.stage) === 'PENDING').length,
+      PROCESSING: orders.filter((o) => getStageGroup(o.stage) === 'PROCESSING').length,
+      READY: orders.filter((o) => getStageGroup(o.stage) === 'READY').length,
+      CLOSED: orders.filter((o) => getStageGroup(o.stage) === 'CLOSED').length,
+    }),
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    const list = orders.filter(
-      (o) =>
+    const list = orders.filter((o) => {
+      const matchText =
         !q ||
         o.order_no.toLowerCase().includes(q) ||
         o.customer_name.toLowerCase().includes(q) ||
         o.glass_name.toLowerCase().includes(q) ||
-        o.stage.toLowerCase().includes(q)
-    );
+        o.stage.toLowerCase().includes(q);
+      const matchGroup = stageGroupFilter === 'ALL' || getStageGroup(o.stage) === stageGroupFilter;
+      const matchSub =
+        subStageFilter === 'ALL' || o.stage.trim().toUpperCase() === subStageFilter;
+      return matchText && matchGroup && matchSub;
+    });
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
     return [...list].sort((a, b) => {
       const mul = sortAsc ? 1 : -1;
       if (sortCol === 'sqft' || sortCol === 'qty') return mul * (a[sortCol] - b[sortCol]);
       return mul * collator.compare(a[sortCol], b[sortCol]);
     });
-  }, [orders, searchText, sortCol, sortAsc]);
+  }, [orders, searchText, stageGroupFilter, subStageFilter, sortCol, sortAsc]);
 
-  // Billing calculation (exact mirror of Rust slab rounding + Rft + GST)
-  const quoteCalc = useMemo(() => {
-    const roundUp = (inch: number) => (qSlab > 0 ? Math.ceil(inch / qSlab - 1e-9) * qSlab : inch);
-    const hIn = roundUp(qHeight / 25.4);
-    const wIn = roundUp(qWidth / 25.4);
-    const actualSf = (qHeight * qWidth * qQty) / 92903.04;
-    const pcBillSf = Math.max((hIn * wIn) / 144, qMinSf);
-    const billSf = pcBillSf * qQty;
-    const rft = ((2 * (hIn + wIn)) / 12) * qQty;
-    const glassAmt = billSf * qRate;
-    const edgeAmt = rft * qEdgeRate;
-    const subtotal = glassAmt + edgeAmt;
-    const gst = subtotal * (qGst / 100);
-    return {
-      hIn: hIn.toFixed(1),
-      wIn: wIn.toFixed(1),
-      actualSf: actualSf.toFixed(2),
-      billSf: billSf.toFixed(2),
-      rft: rft.toFixed(2),
-      glassAmt: glassAmt.toFixed(2),
-      edgeAmt: edgeAmt.toFixed(2),
-      cgst: (qIgst ? 0 : gst / 2).toFixed(2),
-      sgst: (qIgst ? 0 : gst / 2).toFixed(2),
-      igst: (qIgst ? gst : 0).toFixed(2),
-      total: (subtotal + gst).toFixed(2),
-    };
-  }, [qWidth, qHeight, qQty, qRate, qSlab, qMinSf, qGst, qIgst, qEdgeRate]);
+  const handleMoveStage = async (orderIds: number[], newStage: string) => {
+    if (orderIds.length === 0) return;
+    if (isTauri()) {
+      await api.updateOrdersStage(orderIds, newStage, true, 'Moved from Orders UI');
+      await reloadAll();
+    } else {
+      const today = new Date().toISOString().slice(0, 10);
+      const isPostCut = newStage !== 'PENDING AT CUTTING';
+      setOrders((prev) =>
+        prev.map((o) =>
+          orderIds.includes(o.id)
+            ? { ...o, stage: newStage, cut_date: o.cut_date || (isPostCut ? today : '') }
+            : o
+        )
+      );
+    }
+    setSelectedOrderIds((prev) => prev.filter((id) => !orderIds.includes(id)));
+    notify(`${orderIds.length} order(s) → ${newStage}`);
+  };
 
   // Actions
   const handleQuickSearchEnter = async (e: React.KeyboardEvent) => {
@@ -257,10 +306,6 @@ export default function App() {
       const parsed = await api.quickCommandParse(searchText);
       if (parsed) {
         notify(`${parsed.glass_label}: ${parsed.width_mm}×${parsed.height_mm}mm × ${parsed.qty} = ${parsed.sqft_total} sq.ft`);
-        setQWidth(parsed.width_mm);
-        setQHeight(parsed.height_mm);
-        setQQty(parsed.qty);
-        setRoute('billing');
         return;
       }
     }
@@ -290,7 +335,7 @@ export default function App() {
   const handleWhatsappCopy = async (ord: Order) => {
     const text = isTauri()
       ? await api.whatsappOrderText(ord)
-      : `*${sShop}*\nOrder: #${ord.order_no}\nParty: ${ord.customer_name}\nGlass: ${ord.glass_name}\nQty: ${ord.qty} pcs | ${ord.sqft.toFixed(2)} sq.ft\nStatus: ${ord.stage}`;
+      : `*${LOCKED_SHOP_NAME}*\nOrder: #${ord.order_no}\nParty: ${ord.customer_name}\nGlass: ${ord.glass_name}\nQty: ${ord.qty} pcs | ${ord.sqft.toFixed(2)} sq.ft\nStatus: ${ord.stage}`;
     try {
       await navigator.clipboard.writeText(text);
       notify('WhatsApp summary copied!');
@@ -446,8 +491,8 @@ export default function App() {
         ...cfg,
         theme,
         language: lang,
-        github_repo: sRepo,
-        shop_name: sShop,
+        github_repo: LOCKED_GITHUB_REPO,
+        shop_name: LOCKED_SHOP_NAME,
         opt_kerf_mm: optKerf,
         opt_trim_mm: optTrim,
       });
@@ -470,7 +515,6 @@ export default function App() {
     { id: 'wo', label: t('navWo'), icon: <Truck size={18} /> },
     { id: 'optimizer', label: t('navOptimizer'), icon: <Scissors size={18} /> },
     { id: 'inventory', label: t('navInventory'), icon: <Boxes size={18} /> },
-    { id: 'billing', label: t('navBilling'), icon: <ReceiptIndianRupee size={18} /> },
     { id: 'analytics', label: t('navAnalytics'), icon: <BarChart3 size={18} /> },
     { id: 'recovery', label: t('navRecovery'), icon: <DatabaseBackup size={18} /> },
     { id: 'settings', label: t('navSettings'), icon: <Settings size={18} /> },
@@ -617,6 +661,29 @@ export default function App() {
                 </button>
               </div>
 
+              <div className="kpi-grid">
+                <button type="button" className="kpi-card" onClick={() => { setStageGroupFilter('PENDING'); setSubStageFilter('ALL'); setRoute('orders'); }}>
+                  <div className="kpi-label">{t('stagePending')}</div>
+                  <div className="kpi-value">{groupCounts.PENDING}</div>
+                  <div className="kpi-meta">PENDING AT CUTTING</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => { setStageGroupFilter('PROCESSING'); setSubStageFilter('ALL'); setRoute('orders'); }}>
+                  <div className="kpi-label">{t('stageProcessing')}</div>
+                  <div className="kpi-value">{groupCounts.PROCESSING}</div>
+                  <div className="kpi-meta">Govind · Shankar · Gaffar · Sourabh · Lavkush · Cut Done</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => { setStageGroupFilter('READY'); setSubStageFilter('ALL'); setRoute('orders'); }}>
+                  <div className="kpi-label">{t('stageReady')}</div>
+                  <div className="kpi-value">{groupCounts.READY}</div>
+                  <div className="kpi-meta">Dispatch · Pickup · Plant</div>
+                </button>
+                <button type="button" className="kpi-card" onClick={() => { setStageGroupFilter('CLOSED'); setSubStageFilter('ALL'); setRoute('orders'); }}>
+                  <div className="kpi-label">{t('stageClosed')}</div>
+                  <div className="kpi-value">{groupCounts.CLOSED}</div>
+                  <div className="kpi-meta">Delivered · Dispatched · Sent Plant · Rejected</div>
+                </button>
+              </div>
+
               <div className="grid-2 mb-16">
                 <section className="card">
                   <div className="row-flex mb-12">
@@ -643,13 +710,31 @@ export default function App() {
             </>
           )}
 
-          {route === 'orders' && (
+          {route === 'orders' && (() => {
+            const groupSubStages =
+              stageGroupFilter === 'PROCESSING'
+                ? PROCESSING_STAGES
+                : stageGroupFilter === 'READY'
+                  ? READY_STAGES
+                  : stageGroupFilter === 'CLOSED'
+                    ? CLOSED_STAGES
+                    : stageGroupFilter === 'PENDING'
+                      ? PENDING_STAGES
+                      : [];
+            const kanbanCols =
+              stageGroupFilter === 'ALL'
+                ? ALL_STAGES
+                : ALL_STAGES.filter((s) => s.group === stageGroupFilter);
+            const allVisibleSelected =
+              filteredOrders.length > 0 &&
+              filteredOrders.every((o) => selectedOrderIds.includes(o.id));
+            return (
             <>
               <div className="page-header">
                 <div>
                   <h1 className="page-title">{t('navOrders')}</h1>
                   <p className="page-subtitle">
-                    {filteredOrders.length} {lang === 'hi' ? 'ऑर्डर' : 'orders'} · {lang === 'hi' ? 'ब्रेकेज होने पर 1-क्लिक में प्राथमिकता रीमेक भेजें' : '1-click Breakage / Remake pushes replacement straight to cutting'}
+                    {filteredOrders.length} {lang === 'hi' ? 'ऑर्डर' : 'orders'} · {lang === 'hi' ? 'कटिंग के बाद के सभी 14 स्टेज सुरक्षित हैं' : 'All 14 post-cut production stages preserved'}
                   </p>
                 </div>
                 <div className="row-flex">
@@ -662,10 +747,104 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Main Stage Group Tabs */}
+              <div className="tabs" role="tablist" aria-label="Production stage groups">
+                {(
+                  [
+                    ['ALL', `${t('stageAll')} (${groupCounts.ALL})`],
+                    ['PENDING', `${t('stagePending')} (${groupCounts.PENDING})`],
+                    ['PROCESSING', `${t('stageProcessing')} (${groupCounts.PROCESSING})`],
+                    ['READY', `${t('stageReady')} (${groupCounts.READY})`],
+                    ['CLOSED', `${t('stageClosed')} (${groupCounts.CLOSED})`],
+                  ] as [StageGroup, string][]
+                ).map(([grp, lbl]) => (
+                  <button
+                    key={grp}
+                    type="button"
+                    role="tab"
+                    aria-selected={stageGroupFilter === grp}
+                    className={`tab-btn ${stageGroupFilter === grp ? 'active' : ''}`}
+                    onClick={() => {
+                      setStageGroupFilter(grp);
+                      setSubStageFilter('ALL');
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {/* Worker / Post-Cut Sub-Stage Filter Pills */}
+              {groupSubStages.length > 1 && (
+                <div className="row-flex mb-12" role="group" aria-label="Sub-stage filters">
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${subStageFilter === 'ALL' ? 'btn-primary' : ''}`}
+                    onClick={() => setSubStageFilter('ALL')}
+                  >
+                    ALL ({groupCounts[stageGroupFilter]})
+                  </button>
+                  {groupSubStages.map((stKey) => {
+                    const meta = ALL_STAGES.find((s) => s.key === stKey);
+                    return (
+                      <button
+                        key={stKey}
+                        type="button"
+                        className={`btn btn-sm ${subStageFilter === stKey ? 'btn-primary' : ''}`}
+                        onClick={() => setSubStageFilter(stKey)}
+                      >
+                        {lang === 'hi' ? meta?.labelHi ?? stKey : meta?.labelEn ?? stKey} ({stageCounts[stKey] ?? 0})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Bulk Move Selected Bar */}
+              {selectedOrderIds.length > 0 && (
+                <div className="card mb-12" style={{ padding: '10px 14px' }}>
+                  <div className="row-flex">
+                    <span className="badge badge-green">
+                      {selectedOrderIds.length} {t('selectedCount')}
+                    </span>
+                    <select
+                      className="select"
+                      style={{ height: 32 }}
+                      value={bulkStage}
+                      onChange={(e) => setBulkStage(e.target.value)}
+                      aria-label="Bulk target stage"
+                    >
+                      {ALL_STAGES.map((st) => (
+                        <option key={st.key} value={st.key}>
+                          {lang === 'hi' ? `${st.labelHi} (${st.key})` : st.labelEn}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleMoveStage(selectedOrderIds, bulkStage)}
+                    >
+                      {t('bulkMoveBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSelectedOrderIds([])}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {orderView === 'kanban' ? (
-                <div className="kanban-grid">
-                  {STAGE_COLS.map((col) => {
-                    const colOrders = filteredOrders.filter((o) => o.stage === col.key);
+                <div
+                  className="kanban-grid"
+                  style={{ gridTemplateColumns: `repeat(${kanbanCols.length}, minmax(225px, 1fr))` }}
+                >
+                  {kanbanCols.map((col) => {
+                    const colOrders = filteredOrders.filter((o) => o.stage.trim().toUpperCase() === col.key);
                     return (
                       <div key={col.key} className="kanban-col">
                         <div className="row-flex mb-12">
@@ -673,9 +852,10 @@ export default function App() {
                           <span className="spacer" />
                           <span className="badge">{colOrders.length}</span>
                         </div>
+                        <div className="small muted mb-12" style={{ marginTop: -8, fontSize: 10.5 }}>{col.key}</div>
                         {colOrders.map((o) => (
                           <div key={o.id} className="kanban-card">
-                            <div className="row-flex mb-12" style={{ marginBottom: 4 }}>
+                            <div className="row-flex" style={{ marginBottom: 4 }}>
                               <strong className="small">#{o.order_no}</strong>
                               <span className="spacer" />
                               {o.priority !== 'NORMAL' && (
@@ -686,6 +866,21 @@ export default function App() {
                             </div>
                             <div className="small">{o.customer_name}</div>
                             <div className="small muted">{o.glass_name} · <span className="tabular">{o.qty} pcs / {o.sqft.toFixed(1)} sf</span></div>
+                            <div className="mt-12">
+                              <select
+                                className="select"
+                                style={{ width: '100%', height: 30, fontSize: 11.5 }}
+                                value={o.stage}
+                                onChange={(e) => handleMoveStage([o.id], e.target.value)}
+                                aria-label={`Move order ${o.order_no} stage`}
+                              >
+                                {ALL_STAGES.map((st) => (
+                                  <option key={st.key} value={st.key}>
+                                    {lang === 'hi' ? st.labelHi : st.labelEn}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                             <div className="row-flex mt-12">
                               <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)}>
                                 <AlertTriangle size={12} /> {t('logBreakage')}
@@ -702,6 +897,20 @@ export default function App() {
                   <table className="gp-table">
                     <thead>
                       <tr>
+                        <th scope="col" style={{ width: 38 }}>
+                          <input
+                            type="checkbox"
+                            checked={allVisibleSelected}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedOrderIds(filteredOrders.map((o) => o.id));
+                              } else {
+                                setSelectedOrderIds([]);
+                              }
+                            }}
+                            aria-label="Select all visible orders"
+                          />
+                        </th>
                         <th scope="col" aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                           <button type="button" onClick={() => toggleSort('order_no')}>
                             Order # <ArrowUpDown size={12} aria-hidden="true" />
@@ -719,13 +928,25 @@ export default function App() {
                         <th scope="col" className="num" aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                           <button type="button" onClick={() => toggleSort('sqft')}>Sq.Ft</button>
                         </th>
-                        <th scope="col">Stage</th>
+                        <th scope="col">{t('moveStage')}</th>
                         <th scope="col">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredOrders.map((o) => (
                         <tr key={o.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={selectedOrderIds.includes(o.id)}
+                              onChange={(e) => {
+                                setSelectedOrderIds((prev) =>
+                                  e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
+                                );
+                              }}
+                              aria-label={`Select order ${o.order_no}`}
+                            />
+                          </td>
                           <td className="tabular">
                             <strong>#{o.order_no}</strong>
                             {o.priority !== 'NORMAL' && (
@@ -738,7 +959,28 @@ export default function App() {
                           <td>{o.glass_name}</td>
                           <td className="num">{o.qty}</td>
                           <td className="num">{o.sqft.toFixed(2)}</td>
-                          <td><span className="badge badge-green">{o.stage}</span></td>
+                          <td>
+                            <select
+                              className="select"
+                              style={{ height: 30, fontSize: 12 }}
+                              value={o.stage}
+                              onChange={(e) => handleMoveStage([o.id], e.target.value)}
+                              aria-label={`Stage for order ${o.order_no}`}
+                            >
+                              <optgroup label={t('stagePending')}>
+                                {PENDING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                              </optgroup>
+                              <optgroup label={t('stageProcessing')}>
+                                {PROCESSING_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                              </optgroup>
+                              <optgroup label={t('stageReady')}>
+                                {READY_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                              </optgroup>
+                              <optgroup label={t('stageClosed')}>
+                                {CLOSED_STAGES.map((k) => <option key={k} value={k}>{k}</option>)}
+                              </optgroup>
+                            </select>
+                          </td>
                           <td>
                             <div className="row-flex">
                               <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
@@ -756,7 +998,8 @@ export default function App() {
                 </div>
               )}
             </>
-          )}
+            );
+          })()}
 
           {route === 'optimizer' && (
             <>
@@ -914,61 +1157,6 @@ export default function App() {
             </>
           )}
 
-          {route === 'billing' && (
-            <>
-              <div className="page-header">
-                <div>
-                  <h1 className="page-title">{t('navBilling')}</h1>
-                  <p className="page-subtitle">Instant slab rounding, min billable sq.ft, running-feet (Rft) edgework & GST split</p>
-                </div>
-              </div>
-              <div className="grid-2">
-                <section className="card">
-                  <div className="form-grid">
-                    <div className="field"><label>Width (mm)</label><input className="input tabular" type="number" value={qWidth} onChange={(e) => setQWidth(Number(e.target.value))} /></div>
-                    <div className="field"><label>Height (mm)</label><input className="input tabular" type="number" value={qHeight} onChange={(e) => setQHeight(Number(e.target.value))} /></div>
-                    <div className="field"><label>Qty (Pcs)</label><input className="input tabular" type="number" min="1" value={qQty} onChange={(e) => setQQty(Math.max(1, Number(e.target.value)))} /></div>
-                    <div className="field"><label>Rate (₹ / sq.ft)</label><input className="input tabular" type="number" value={qRate} onChange={(e) => setQRate(Number(e.target.value))} /></div>
-                    <div className="field">
-                      <label>Billing Slab (inch)</label>
-                      <select className="select" value={qSlab} onChange={(e) => setQSlab(Number(e.target.value))}>
-                        <option value={0}>Exact (No Slab)</option>
-                        <option value={3}>3-inch Slab</option>
-                        <option value={6}>6-inch Slab</option>
-                      </select>
-                    </div>
-                    <div className="field"><label>Min Sq.Ft / Pc</label><input className="input tabular" type="number" step="0.5" value={qMinSf} onChange={(e) => setQMinSf(Number(e.target.value))} /></div>
-                    <div className="field"><label>Edgework (₹ / Rft)</label><input className="input tabular" type="number" value={qEdgeRate} onChange={(e) => setQEdgeRate(Number(e.target.value))} /></div>
-                    <div className="field"><label>GST %</label><input className="input tabular" type="number" value={qGst} onChange={(e) => setQGst(Number(e.target.value))} /></div>
-                  </div>
-                  <label className="row-flex mt-12 small" style={{ cursor: 'pointer' }}>
-                    <input type="checkbox" checked={qIgst} onChange={(e) => setQIgst(e.target.checked)} />
-                    <span>Interstate IGST (instead of CGST + SGST)</span>
-                  </label>
-                </section>
-
-                <section className="card">
-                  <div className="kpi-label">Billable Total (incl. GST)</div>
-                  <div className="kpi-value" style={{ fontSize: 36, color: 'var(--accent)' }}>₹{Number(quoteCalc.total).toLocaleString('en-IN')}</div>
-                  <div className="mt-12 small" style={{ display: 'grid', gap: 6 }}>
-                    <div className="row-flex"><span>Billed Size (slab)</span><span className="spacer" /><span className="tabular">{quoteCalc.wIn}" × {quoteCalc.hIn}"</span></div>
-                    <div className="row-flex"><span>Actual Area / Billable Area</span><span className="spacer" /><span className="tabular">{quoteCalc.actualSf} / <strong>{quoteCalc.billSf} sq.ft</strong></span></div>
-                    <div className="row-flex"><span>Edgework Perimeter</span><span className="spacer" /><span className="tabular">{quoteCalc.rft} Rft (₹{quoteCalc.edgeAmt})</span></div>
-                    <div className="row-flex"><span>Glass Subtotal</span><span className="spacer" /><span className="tabular">₹{quoteCalc.glassAmt}</span></div>
-                    {!qIgst ? (
-                      <>
-                        <div className="row-flex"><span>CGST ({qGst / 2}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.cgst}</span></div>
-                        <div className="row-flex"><span>SGST ({qGst / 2}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.sgst}</span></div>
-                      </>
-                    ) : (
-                      <div className="row-flex"><span>IGST ({qGst}%)</span><span className="spacer" /><span className="tabular">₹{quoteCalc.igst}</span></div>
-                    )}
-                  </div>
-                </section>
-              </div>
-            </>
-          )}
-
           {(route === 'pdf_vault' || route === 'wo' || route === 'analytics') && (
             <section className="card">
               <h1 className="page-title mb-12">
@@ -1083,38 +1271,73 @@ export default function App() {
           )}
 
           {route === 'settings' && (
-            <section className="card">
-              <div className="page-header">
-                <h1 className="page-title">{t('navSettings')}</h1>
-                <button type="button" className="btn btn-primary" onClick={handleSaveSettings}>
-                  {t('saveSettings')}
-                </button>
-              </div>
-              <div className="form-grid">
-                <div className="field">
-                  <label>Language / भाषा</label>
-                  <select className="select" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
-                    <option value="hi">हिन्दी (देवनागरी)</option>
-                    <option value="en-IN">Indian English</option>
-                  </select>
+            <>
+              <section className="card mb-16">
+                <div className="page-header">
+                  <h1 className="page-title">{t('navSettings')}</h1>
+                  <button type="button" className="btn btn-primary" onClick={handleSaveSettings}>
+                    {t('saveSettings')}
+                  </button>
                 </div>
-                <div className="field">
-                  <label>Theme / थीम</label>
-                  <select className="select" value={theme} onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}>
-                    <option value="light">Warm Cream (Light)</option>
-                    <option value="dark">Deep Charcoal (Dark)</option>
-                  </select>
+                <div className="form-grid">
+                  <div className="field">
+                    <label>Language / भाषा</label>
+                    <select className="select" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+                      <option value="hi">हिन्दी (देवनागरी)</option>
+                      <option value="en-IN">Indian English</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Theme / थीम</label>
+                    <select className="select" value={theme} onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}>
+                      <option value="light">Warm Cream (Light)</option>
+                      <option value="dark">Deep Charcoal (Dark)</option>
+                    </select>
+                  </div>
                 </div>
-                <div className="field">
-                  <label>Shop Name</label>
-                  <input className="input" value={sShop} onChange={(e) => setSShop(e.target.value)} />
+              </section>
+
+              <section className="card">
+                <div className="row-flex mb-12">
+                  <Lock size={16} aria-hidden="true" />
+                  <strong>{lang === 'hi' ? 'ऐप व डेवलपर जानकारी' : 'Application & Developer Info'}</strong>
+                  <span className="spacer" />
+                  <span className="badge">{t('readOnlyLocked')}</span>
                 </div>
-                <div className="field">
-                  <label>GitHub Releases Repo</label>
-                  <input className="input" value={sRepo} onChange={(e) => setSRepo(e.target.value)} />
+                <div className="form-grid">
+                  <div className="field">
+                    <label>{t('shopNameLabel')}</label>
+                    <input
+                      className="input"
+                      value={LOCKED_SHOP_NAME}
+                      readOnly
+                      disabled
+                      style={{ opacity: 0.78, cursor: 'not-allowed' }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>{t('githubRepoLabel')}</label>
+                    <input
+                      className="input"
+                      value={`https://github.com/${LOCKED_GITHUB_REPO}`}
+                      readOnly
+                      disabled
+                      style={{ opacity: 0.78, cursor: 'not-allowed' }}
+                    />
+                  </div>
+                  <div className="field" style={{ gridColumn: '1 / -1' }}>
+                    <label>{t('developerLabel')}</label>
+                    <input
+                      className="input"
+                      value={LOCKED_DEVELOPER_INFO}
+                      readOnly
+                      disabled
+                      style={{ opacity: 0.78, cursor: 'not-allowed' }}
+                    />
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            </>
           )}
         </main>
       </div>
