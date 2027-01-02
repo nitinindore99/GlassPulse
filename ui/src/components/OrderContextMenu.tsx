@@ -1,0 +1,246 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Pencil,
+  Trash2,
+  ChevronRight,
+  ChevronDown,
+  CopyPlus,
+  Scissors,
+  AlertTriangle,
+  Copy,
+  QrCode,
+  ExternalLink,
+  Layers,
+  Flag,
+  Sparkles,
+} from 'lucide-react';
+import type { Order } from '../lib/types';
+import type { Lang } from '../i18n/strings';
+import type { StageOption } from './EditOrderModal';
+
+interface Props {
+  x: number;
+  y: number;
+  order: Order;
+  selectedCount: number;
+  isExpanded: boolean;
+  stages: StageOption[];
+  lang: Lang;
+  onClose: () => void;
+  onEdit: (order: Order) => void;
+  onToggleSizes: (orderId: number) => void;
+  onMoveStage: (orderIds: number[], stage: string) => void;
+  onSetPriority: (order: Order, priority: string) => void;
+  onSetPolish: (order: Order, polish: string) => void;
+  onDuplicate: (order: Order) => void;
+  onSendOptimizer: (order: Order) => void;
+  onLogBreakage: (order: Order) => void;
+  onWhatsappCopy: (order: Order) => void;
+  onShowQr: (order: Order) => void;
+  onOpenPdf: (order: Order) => void;
+  onDelete: (order: Order) => void;
+  onBulkDelete: () => void;
+}
+
+export const OrderContextMenu: React.FC<Props> = ({
+  x,
+  y,
+  order,
+  selectedCount,
+  isExpanded,
+  stages,
+  lang,
+  onClose,
+  onEdit,
+  onToggleSizes,
+  onMoveStage,
+  onSetPriority,
+  onSetPolish,
+  onDuplicate,
+  onSendOptimizer,
+  onLogBreakage,
+  onWhatsappCopy,
+  onShowQr,
+  onOpenPdf,
+  onDelete,
+  onBulkDelete,
+}) => {
+  const [showStages, setShowStages] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    const onDown = () => onClose();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onDown);
+    };
+  }, [onClose]);
+
+  const left = Math.max(8, Math.min(x, window.innerWidth - 280));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 480));
+
+  const act = (fn: () => void) => {
+    fn();
+    onClose();
+  };
+
+  return (
+    <div
+      className="ctx-menu"
+      style={{ left, top }}
+      role="menu"
+      aria-label={`Actions for order ${order.order_no}`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="ctx-hdr">
+        <div className="row-flex" style={{ gap: 6 }}>
+          <strong className="small tabular">#{order.order_no}</strong>
+          <span className="badge badge-green" style={{ fontSize: 10 }}>{order.qty} pcs</span>
+          <span className="small muted">{order.sqft.toFixed(1)} sf</span>
+        </div>
+        <div className="small muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {order.customer_name} · {order.glass_name}
+        </div>
+      </div>
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onEdit(order))}>
+        <Pencil size={14} />
+        <span>{lang === 'hi' ? 'एडिट / मॉडिफाई ऑर्डर' : 'Edit / Modify Order'}</span>
+      </button>
+
+      {order.pieces && order.pieces.length > 0 && (
+        <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onToggleSizes(order.id))}>
+          {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <span>
+            {isExpanded
+              ? lang === 'hi' ? 'पीस साइज़ छुपाएँ' : 'Hide Piece Sizes'
+              : lang === 'hi' ? `पीस साइज़ देखें (${order.pieces.length})` : `View Piece Sizes (${order.pieces.length})`}
+          </span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="ctx-item"
+        role="menuitem"
+        onClick={() => setShowStages((s) => !s)}
+      >
+        <Layers size={14} />
+        <span>{lang === 'hi' ? 'स्टेज बदलें (सभी 14)' : 'Move to Stage (All 14)'}</span>
+        <span className="spacer" />
+        {showStages ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+
+      {showStages && (
+        <div style={{ padding: '4px 8px 6px', maxHeight: 200, overflowY: 'auto', borderLeft: '2px solid var(--accent-soft-strong)', marginLeft: 12 }}>
+          {stages.map((st) => (
+            <button
+              key={st.key}
+              type="button"
+              className="ctx-item"
+              style={{
+                padding: '5px 8px',
+                fontSize: 11.8,
+                fontWeight: order.stage === st.key ? 700 : 500,
+                color: order.stage === st.key ? 'var(--accent)' : undefined,
+              }}
+              onClick={() => act(() => onMoveStage([order.id], st.key))}
+            >
+              {lang === 'hi' ? st.labelHi : st.labelEn}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="ctx-sep" />
+      <div className="small muted" style={{ padding: '2px 10px', display: 'flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+        <Flag size={11} /> {lang === 'hi' ? 'प्राथमिकता' : 'Priority'}
+      </div>
+      <div className="ctx-pills">
+        {['NORMAL', 'URGENT', 'REMAKE'].map((pr) => (
+          <button
+            key={pr}
+            type="button"
+            className={`ctx-pill ${order.priority === pr ? 'active' : ''}`}
+            onClick={() => act(() => onSetPriority(order, pr))}
+          >
+            {pr}
+          </button>
+        ))}
+      </div>
+
+      <div className="small muted" style={{ padding: '2px 10px', display: 'flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+        <Sparkles size={11} /> {lang === 'hi' ? 'क्विक पॉलिश' : 'Quick Polish'}
+      </div>
+      <div className="ctx-pills">
+        {['RG', 'CEP', 'Half Round', 'Bevel'].map((pol) => (
+          <button
+            key={pol}
+            type="button"
+            className={`ctx-pill ${order.polish === pol ? 'active' : ''}`}
+            onClick={() => act(() => onSetPolish(order, pol))}
+          >
+            {pol}
+          </button>
+        ))}
+      </div>
+
+      <div className="ctx-sep" />
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onDuplicate(order))}>
+        <CopyPlus size={14} />
+        <span>{lang === 'hi' ? 'ऑर्डर डुप्लीकेट करें' : 'Duplicate Order'}</span>
+      </button>
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onSendOptimizer(order))}>
+        <Scissors size={14} />
+        <span>{lang === 'hi' ? '2D ऑप्टिमाइज़र में भेजें' : 'Send to 2D Optimizer'}</span>
+      </button>
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onLogBreakage(order))}>
+        <AlertTriangle size={14} />
+        <span>{lang === 'hi' ? 'टूटा / रीमेक दर्ज करें' : 'Log Breakage / Remake'}</span>
+      </button>
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onWhatsappCopy(order))}>
+        <Copy size={14} />
+        <span>{lang === 'hi' ? 'WhatsApp समरी कॉपी' : 'Copy WhatsApp Summary'}</span>
+      </button>
+
+      <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onShowQr(order))}>
+        <QrCode size={14} />
+        <span>{lang === 'hi' ? 'QR स्टिकर बनाएँ' : 'Generate QR Sticker'}</span>
+      </button>
+
+      {order.pdf_path && (
+        <button type="button" className="ctx-item" role="menuitem" onClick={() => act(() => onOpenPdf(order))}>
+          <ExternalLink size={14} />
+          <span>{lang === 'hi' ? 'लिंक्ड PDF खोलें' : 'Open Linked PDF'}</span>
+        </button>
+      )}
+
+      <div className="ctx-sep" />
+
+      {selectedCount > 1 && (
+        <button type="button" className="ctx-item danger" role="menuitem" onClick={() => act(onBulkDelete)}>
+          <Trash2 size={14} />
+          <span>
+            {lang === 'hi'
+              ? `चुने हुए ${selectedCount} ऑर्डर डिलीट करें`
+              : `Delete ${selectedCount} Selected Orders`}
+          </span>
+        </button>
+      )}
+
+      <button type="button" className="ctx-item danger" role="menuitem" onClick={() => act(() => onDelete(order))}>
+        <Trash2 size={14} />
+        <span>{lang === 'hi' ? 'यह ऑर्डर डिलीट करें' : 'Delete Order'}</span>
+      </button>
+    </div>
+  );
+};

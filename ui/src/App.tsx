@@ -44,6 +44,7 @@ import type {
 import { CuttingMapSvg } from './components/CuttingMapSvg';
 import { GreenBarChart, TrendLineSvg } from './components/MiniCharts';
 import { EditOrderModal, type EditOrderPayload } from './components/EditOrderModal';
+import { OrderContextMenu } from './components/OrderContextMenu';
 import { PdfVaultScreen } from './screens/PdfVaultScreen';
 import { WorkOrderScreen } from './screens/WorkOrderScreen';
 import { AnalyticsScreen } from './screens/AnalyticsScreen';
@@ -171,6 +172,8 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [orderEditBusy, setOrderEditBusy] = useState(false);
   const [expandedOrderIds, setExpandedOrderIds] = useState<number[]>([]);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; order: Order } | null>(null);
+  const [updatingBusy, setUpdatingBusy] = useState(false);
 
   // Recovery legacy migration path
   const [legacyPath, setLegacyPath] = useState('');
@@ -431,6 +434,122 @@ export default function App() {
     } finally {
       setOrderEditBusy(false);
     }
+  };
+
+  const handleQuickSetPriority = async (ord: Order, priority: string) => {
+    await handleSaveEditedOrder({
+      order_id: ord.id,
+      order_no: ord.order_no,
+      customer_name: ord.customer_name,
+      glass_name: ord.glass_name,
+      thickness_mm: ord.thickness_mm,
+      qty: ord.qty,
+      sqft: ord.sqft,
+      stage: ord.stage,
+      priority,
+      polish: ord.polish,
+      farma_alert: ord.farma_alert,
+      remarks: ord.remarks,
+      pieces: (ord.pieces || []).map((p) => ({
+        sr: p.sr,
+        width_mm: p.width_mm,
+        height_mm: p.height_mm,
+        qty: p.qty,
+        sqft: p.sqft,
+        piece_type: p.piece_type,
+        special: p.special,
+        polish: p.polish,
+        bevel_mm: p.bevel_mm,
+        holes: p.holes,
+        cutouts: p.cutouts,
+        frosting: p.frosting,
+        toughening: p.toughening,
+        remarks: p.remarks,
+        needs_details: p.needs_details,
+      })),
+      sync_piece_stages: false,
+    });
+  };
+
+  const handleQuickSetPolish = async (ord: Order, polish: string) => {
+    await handleSaveEditedOrder({
+      order_id: ord.id,
+      order_no: ord.order_no,
+      customer_name: ord.customer_name,
+      glass_name: ord.glass_name,
+      thickness_mm: ord.thickness_mm,
+      qty: ord.qty,
+      sqft: ord.sqft,
+      stage: ord.stage,
+      priority: ord.priority,
+      polish,
+      farma_alert: ord.farma_alert,
+      remarks: ord.remarks,
+      pieces: (ord.pieces || []).map((p) => ({
+        sr: p.sr,
+        width_mm: p.width_mm,
+        height_mm: p.height_mm,
+        qty: p.qty,
+        sqft: p.sqft,
+        piece_type: p.piece_type,
+        special: p.special,
+        polish,
+        bevel_mm: p.bevel_mm,
+        holes: p.holes,
+        cutouts: p.cutouts,
+        frosting: p.frosting,
+        toughening: p.toughening,
+        remarks: p.remarks,
+        needs_details: p.needs_details,
+      })),
+      sync_piece_stages: false,
+    });
+  };
+
+  const handleDuplicateOrder = async (ord: Order) => {
+    const newNo = `${ord.order_no}-COPY`;
+    if (isTauri()) {
+      await api.addOrder({
+        order_no: newNo,
+        pi_no: '',
+        customer_name: ord.customer_name,
+        glass_name: ord.glass_name,
+        thickness_mm: ord.thickness_mm,
+        qty: ord.qty,
+        sqft: ord.sqft,
+        stage: 'PENDING AT CUTTING',
+        priority: ord.priority || 'NORMAL',
+        polish: ord.polish || 'CEP',
+        source: 'Duplicate',
+        order_date: new Date().toISOString().slice(0, 10),
+        farma_alert: ord.farma_alert,
+        remarks: ord.remarks,
+        pdf_path: ord.pdf_path,
+        is_recut: false,
+        parent_order_no: ord.order_no,
+        pieces: (ord.pieces || []).map((p) => ({
+          sr: p.sr,
+          height_mm: p.height_mm,
+          width_mm: p.width_mm,
+          qty: p.qty,
+          sqft: p.sqft,
+          piece_type: p.piece_type,
+          special: p.special,
+          polish: p.polish,
+          bevel_mm: p.bevel_mm,
+          holes: p.holes,
+          cutouts: p.cutouts,
+          frosting: p.frosting,
+          toughening: p.toughening,
+          remarks: p.remarks,
+          needs_details: p.needs_details,
+        })),
+      });
+      await reloadAll();
+    } else {
+      setOrders((prev) => [{ ...ord, id: Date.now(), order_no: newNo, stage: 'PENDING AT CUTTING' }, ...prev]);
+    }
+    notify(`Duplicated → #${newNo}`);
   };
 
   // Actions
@@ -1055,7 +1174,15 @@ export default function App() {
                                 const oCo = (o.pieces || []).reduce((c, p) => c + (p.cutouts || 0), 0);
                                 const isOpen = expandedOrderIds.includes(o.id);
                                 return (
-                                  <div key={o.id} className="kanban-card">
+                                  <div
+                                    key={o.id}
+                                    className="kanban-card"
+                                    onContextMenu={(e) => {
+                                      e.preventDefault();
+                                      setCtxMenu({ x: e.clientX, y: e.clientY, order: o });
+                                    }}
+                                    title={lang === 'hi' ? 'राइट-क्लिक करें सभी ऑप्शन के लिए' : 'Right-click for more options'}
+                                  >
                                     <div className="row-flex" style={{ gap: 6 }}>
                                       <strong className="small tabular">#{o.order_no}</strong>
                                       {o.order_date && <span className="small muted">{o.order_date}</span>}
@@ -1153,7 +1280,7 @@ export default function App() {
                                         onClick={() => handleDeleteOrders([o.id], o.order_no)}
                                         title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
                                       >
-                                        <Trash2 size={12} />
+                                        <Trash2 size={12} /> {lang === 'hi' ? 'डिलीट' : 'Delete'}
                                       </button>
                                       <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
                                         <AlertTriangle size={12} />
@@ -1168,7 +1295,7 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="table-wrap" role="region" aria-label="Orders table" tabIndex={0}>
-                        <table className="gp-table" style={{ minWidth: 1080 }}>
+                        <table className="gp-table" style={{ minWidth: 960 }}>
                           <thead>
                             <tr>
                               <th scope="col" style={{ width: 38 }}>
@@ -1205,7 +1332,7 @@ export default function App() {
                               </th>
                               <th scope="col" className="num">H / CO</th>
                               <th scope="col">{t('moveStage')}</th>
-                              <th scope="col">Actions</th>
+                              <th scope="col" className="sticky-actions">Actions</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1223,7 +1350,13 @@ export default function App() {
                                 const sizeCount = o.pieces?.length || 0;
                                 return (
                                   <React.Fragment key={o.id}>
-                                    <tr>
+                                    <tr
+                                      onContextMenu={(e) => {
+                                        e.preventDefault();
+                                        setCtxMenu({ x: e.clientX, y: e.clientY, order: o });
+                                      }}
+                                      title={lang === 'hi' ? 'राइट-क्लिक करें सभी ऑप्शन के लिए' : 'Right-click for more options'}
+                                    >
                                       <td>
                                         <input
                                           type="checkbox"
@@ -1303,7 +1436,7 @@ export default function App() {
                                           </optgroup>
                                         </select>
                                       </td>
-                                      <td>
+                                      <td className="sticky-actions">
                                         <div className="row-flex" style={{ gap: 5, flexWrap: 'nowrap' }}>
                                           <button
                                             type="button"
@@ -1707,9 +1840,27 @@ export default function App() {
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={async () => notify(await api.downloadAndVerifyUpdate(updateInfo.download_url))}
+                        disabled={updatingBusy}
+                        onClick={async () => {
+                          setUpdatingBusy(true);
+                          notify(
+                            lang === 'hi'
+                              ? 'अपडेट डाउनलोड और वेरिफ़ाई हो रहा है… कृपया प्रतीक्षा करें।'
+                              : 'Downloading and verifying update… please wait.'
+                          );
+                          try {
+                            const msg = await api.downloadAndVerifyUpdate(updateInfo.download_url);
+                            notify(msg);
+                          } catch (e) {
+                            notify(String(e));
+                            setUpdatingBusy(false);
+                          }
+                        }}
                       >
-                        <Download size={14} /> Download & Verify
+                        <Download size={14} />{' '}
+                        {updatingBusy
+                          ? lang === 'hi' ? 'इंस्टॉल हो रहा है...' : 'Installing...'
+                          : lang === 'hi' ? 'डाउनलोड व ऑटो-इंस्टॉल करें' : 'Download & Auto-Install'}
                       </button>
                     )}
                   </div>
@@ -1904,6 +2055,44 @@ export default function App() {
           onClose={() => setEditingOrder(null)}
           onSave={handleSaveEditedOrder}
           onDelete={(ord) => handleDeleteOrders([ord.id], ord.order_no)}
+        />
+      )}
+
+      {/* Rich Desktop Right-Click Context Menu (ALL 14 stages) */}
+      {ctxMenu && (
+        <OrderContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          order={ctxMenu.order}
+          selectedCount={selectedOrderIds.length}
+          isExpanded={expandedOrderIds.includes(ctxMenu.order.id)}
+          stages={ALL_STAGES}
+          lang={lang}
+          onClose={() => setCtxMenu(null)}
+          onEdit={(ord) => setEditingOrder(ord)}
+          onToggleSizes={(id) =>
+            setExpandedOrderIds((prev) =>
+              prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+            )
+          }
+          onMoveStage={(ids, st) => handleMoveStage(ids, st)}
+          onSetPriority={(ord, pr) => handleQuickSetPriority(ord, pr)}
+          onSetPolish={(ord, pol) => handleQuickSetPolish(ord, pol)}
+          onDuplicate={(ord) => handleDuplicateOrder(ord)}
+          onSendOptimizer={(ord) => {
+            setOptGlass(ord.glass_name);
+            setRoute('optimizer');
+            notify(`Loaded ${ord.glass_name} into 2D Optimizer`);
+          }}
+          onLogBreakage={(ord) => handleLogBreakage(ord)}
+          onWhatsappCopy={(ord) => handleWhatsappCopy(ord)}
+          onShowQr={(ord) => handleShowQr(`GP|ORD|${ord.order_no}`, `#${ord.order_no} — ${ord.customer_name}`)}
+          onOpenPdf={(ord) => {
+            if (!isTauri()) return notify('Open GlassPulse.exe to open linked PDF');
+            api.openPathInOs(ord.pdf_path).catch((e) => notify(String(e)));
+          }}
+          onDelete={(ord) => handleDeleteOrders([ord.id], ord.order_no)}
+          onBulkDelete={() => handleDeleteOrders(selectedOrderIds)}
         />
       )}
 

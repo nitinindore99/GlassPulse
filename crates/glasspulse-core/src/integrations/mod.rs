@@ -81,6 +81,45 @@ pub fn validate_update_zip_bytes(zip_bytes: &[u8]) -> Result<String> {
     })
 }
 
+/// Safely extract verified `GlassPulse.exe` from the update ZIP into `dest_exe_path` and return its SHA-256.
+pub fn extract_verified_update_exe(zip_bytes: &[u8], dest_exe_path: &std::path::Path) -> Result<String> {
+    let cursor = Cursor::new(zip_bytes);
+    let mut archive =
+        ZipArchive::new(cursor).map_err(|e| GlassPulseError::Archive(e.to_string()))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| GlassPulseError::Archive(e.to_string()))?;
+        let name = entry.name().to_string();
+        if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+            return Err(GlassPulseError::Validation(format!(
+                "Unsafe path in update package (Zip-Slip blocked): {}",
+                name
+            )));
+        }
+        if name.eq_ignore_ascii_case("GlassPulse.exe") {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            if buf.len() < 100_000 || &buf[..2] != b"MZ" {
+                return Err(GlassPulseError::Validation(
+                    "GlassPulse.exe inside archive is invalid or truncated".into(),
+                ));
+            }
+            let sha = bytes_sha256(&buf);
+            if let Some(parent) = dest_exe_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::security::atomic_write_bytes(dest_exe_path, &buf)?;
+            return Ok(sha);
+        }
+    }
+
+    Err(GlassPulseError::Validation(
+        "Update archive rejected: missing genuine GlassPulse.exe at root".into(),
+    ))
+}
+
 /// Build an opt-in Mobile Live Sync JSON snapshot.
 /// FIXES Audit Bug #11: excludes ALL `CLOSED_STAGES` including `SENT TO PLANT`!
 pub fn build_mobile_sync_snapshot(db: &GlassPulseDb) -> Result<serde_json::Value> {

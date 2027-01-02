@@ -18,7 +18,8 @@ use glasspulse_core::db::{
 };
 use glasspulse_core::security::file_sha256;
 use glasspulse_core::integrations::{
-    build_mobile_sync_snapshot, is_newer_version, validate_update_zip_bytes, ReleaseInfo,
+    build_mobile_sync_snapshot, extract_verified_update_exe, is_newer_version,
+    validate_update_zip_bytes, ReleaseInfo,
 };
 use glasspulse_core::migration::{migrate_from_nitomation_db, MigrationSummary};
 use glasspulse_core::optimizer::{
@@ -543,12 +544,22 @@ pub async fn check_github_update(_state: State<'_, AppState>) -> Result<ReleaseI
 }
 
 #[tauri::command]
-pub async fn download_and_verify_update(download_url: String) -> Result<String, String> {
+pub async fn download_and_verify_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+) -> Result<String, String> {
     if !download_url.starts_with("https://github.com/")
         && !download_url.starts_with("https://objects.githubusercontent.com/")
     {
         return Err("Untrusted download URL rejected".into());
     }
+
+    // Best-effort pre-update safety backup before modifying executable
+    if let Ok(db) = state.db.lock() {
+        let _ = db.create_backup("pre_update");
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("GlassPulse-Updater/2.0")
         .build()
@@ -561,10 +572,97 @@ pub async fn download_and_verify_update(download_url: String) -> Result<String, 
         .bytes()
         .await
         .map_err(map_err)?;
-    let sha = validate_update_zip_bytes(&bytes).map_err(map_err)?;
-    let dst = std::env::temp_dir().join("GlassPulse-Update-Verified.zip");
-    std::fs::write(&dst, &bytes).map_err(map_err)?;
-    Ok(format!("Verified genuine GlassPulse.exe (SHA-256: {}) saved to {}", &sha[..16], dst.display()))
+
+    let update_dir = std::env::temp_dir().join("GlassPulse-Update");
+    let _ = std::fs::create_dir_all(&update_dir);
+    let new_exe = update_dir.join("GlassPulse.exe");
+
+    let sha = if download_url.to_lowercase().ends_with(".exe") {
+        if bytes.len() < 100_000 || &bytes[..2] != b"MZ" {
+            return Err("Downloaded GlassPulse.exe is invalid or truncated".into());
+        }
+        glasspulse_core::security::atomic_write_bytes(&new_exe, &bytes).map_err(map_err)?;
+        glasspulse_core::security::bytes_sha256(&bytes)
+    } else {
+        let sha_check = validate_update_zip_bytes(&bytes).map_err(map_err)?;
+        let zip_dst = update_dir.join("GlassPulse-Update-Verified.zip");
+        std::fs::write(&zip_dst, &bytes).map_err(map_err)?;
+        let _ = extract_verified_update_exe(&bytes, &new_exe).map_err(map_err)?;
+        sha_check
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+        let current_exe = std::env::current_exe().map_err(map_err)?;
+        let bat_path = std::env::temp_dir().join("glasspulse_apply_update.bat");
+        let current_str = current_exe.to_string_lossy();
+        let new_str = new_exe.to_string_lossy();
+        let bak_str = format!("{}.bak", current_str);
+        let dir_str = update_dir.to_string_lossy();
+
+        // Retry loop waits cleanly until the running GlassPulse.exe releases its file lock,
+        // backs up the previous executable, swaps in the verified binary, relaunches, and cleans up.
+        let script = format!(
+            "@echo off\r\n\
+setlocal\r\n\
+set \"CUR={}\"\r\n\
+set \"NEW={}\"\r\n\
+set \"BAK={}\"\r\n\
+set \"TMPDIR={}\"\r\n\
+set /a TRIES=0\r\n\
+:waitloop\r\n\
+timeout /t 1 /nobreak >nul\r\n\
+if exist \"%BAK%\" del /f /q \"%BAK%\" >nul 2>&1\r\n\
+move /Y \"%CUR%\" \"%BAK%\" >nul 2>&1\r\n\
+if errorlevel 1 (\r\n\
+  set /a TRIES+=1\r\n\
+  if %TRIES% LSS 20 goto waitloop\r\n\
+  goto done\r\n\
+)\r\n\
+copy /Y \"%NEW%\" \"%CUR%\" >nul 2>&1\r\n\
+if errorlevel 1 (\r\n\
+  move /Y \"%BAK%\" \"%CUR%\" >nul 2>&1\r\n\
+  goto done\r\n\
+)\r\n\
+start \"\" \"%CUR%\"\r\n\
+:done\r\n\
+rmdir /s /q \"%TMPDIR%\" >nul 2>&1\r\n\
+(goto) 2>nul & del \"%~f0\"\r\n",
+            current_str, new_str, bak_str, dir_str
+        );
+        std::fs::write(&bat_path, script.as_bytes()).map_err(map_err)?;
+
+        std::process::Command::new("cmd")
+            .args(["/C", &bat_path.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(map_err)?;
+
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            handle.exit(0);
+        });
+
+        return Ok(format!(
+            "Update verified (SHA-256: {}). GlassPulse is closing to auto-install and restart...",
+            &sha[..16]
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Ok(format!(
+            "Verified genuine GlassPulse.exe (SHA-256: {}) extracted to {}",
+            &sha[..16],
+            new_exe.display()
+        ))
+    }
 }
 
 #[tauri::command]

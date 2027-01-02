@@ -691,3 +691,94 @@ table.gp-subtable td.num { text-align: right; font-variant-numeric: tabular-nums
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 12px;
 }
+
+/* Sticky rightmost Actions column so Edit & Delete are ALWAYS visible on every stage */
+table.gp-table th.sticky-actions,
+table.gp-table td.sticky-actions {
+  position: sticky;
+  right: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-left: 1.5px solid var(--border-strong);
+  box-shadow: -4px 0 10px rgba(28, 25, 23, 0.06);
+}
+table.gp-table th.sticky-actions {
+  background: var(--surface-subtle);
+  z-index: 4;
+}
+table.gp-table tbody tr:hover td.sticky-actions {
+  background: var(--surface-subtle);
+}
+
+/* Desktop Right-Click Context Menu (solid matte for crisp readability) */
+.ctx-menu {
+  position: fixed;
+  z-index: 120;
+  width: 268px;
+  max-height: calc(100vh - 20px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.22);
+  padding: 6px;
+}
+.ctx-hdr {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.6px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.ctx-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ctx-item.danger {
+  color: var(--danger-ink);
+}
+.ctx-item.danger:hover {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+.ctx-sep {
+  border-top: 1px solid var(--border);
+  margin: 5px 4px;
+}
+.ctx-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px 6px;
+}
+.ctx-pill {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ctx-pill:hover,
+.ctx-pill.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
