@@ -173,6 +173,7 @@ export default function App() {
   const [orderEditBusy, setOrderEditBusy] = useState(false);
   const [expandedOrderIds, setExpandedOrderIds] = useState<number[]>([]);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; order: Order } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ ids: number[]; label?: string } | null>(null);
   const [updatingBusy, setUpdatingBusy] = useState(false);
 
   // Recovery legacy migration path
@@ -206,6 +207,8 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setShowNewOrder(false);
         setEditingOrder(null);
+        setCtxMenu(null);
+        setDeleteConfirm(null);
         setQrSvg(null);
       } else if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
@@ -405,15 +408,13 @@ export default function App() {
 
   const handleDeleteOrders = async (orderIds: number[], label?: string) => {
     if (orderIds.length === 0) return;
-    const msg =
-      lang === 'hi'
-        ? label
-          ? `क्या आप वाकई ऑर्डर #${label} को डिलीट करना चाहते हैं?`
-          : `क्या आप वाकई चुने गए ${orderIds.length} ऑर्डर डिलीट करना चाहते हैं?`
-        : label
-          ? `Delete order #${label}? This cannot be undone.`
-          : `Delete ${orderIds.length} selected order(s)? This cannot be undone.`;
-    if (!window.confirm(msg)) return;
+    setDeleteConfirm({ ids: orderIds, label });
+  };
+
+  const executeDeleteOrders = async () => {
+    if (!deleteConfirm || deleteConfirm.ids.length === 0) return;
+    const orderIds = deleteConfirm.ids;
+    setDeleteConfirm(null);
     setOrderEditBusy(true);
     try {
       if (isTauri()) {
@@ -1053,9 +1054,19 @@ export default function App() {
                 </div>
               )}
 
-              {/* Bulk Move Selected Bar */}
+              {/* Sticky Bulk Action Bar (Move + Delete Selected ALWAYS visible when 1+ orders checked) */}
               {selectedOrderIds.length > 0 && (
-                <div className="card mb-12" style={{ padding: '10px 14px' }}>
+                <div
+                  className="card mb-12"
+                  style={{
+                    padding: '10px 14px',
+                    position: 'sticky',
+                    top: 0,
+                    zIndex: 30,
+                    border: '1.5px solid var(--accent)',
+                    boxShadow: '0 6px 20px rgba(0,0,0,0.12)',
+                  }}
+                >
                   <div className="row-flex">
                     <span className="badge badge-green">
                       {selectedOrderIds.length} {t('selectedCount')}
@@ -1083,10 +1094,15 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
+                      style={{ fontWeight: 700, borderColor: 'var(--danger-ink)' }}
                       onClick={() => handleDeleteOrders(selectedOrderIds)}
                     >
-                      <Trash2 size={13} /> {lang === 'hi' ? 'चुने डिलीट करें' : 'Delete Selected'}
+                      <Trash2 size={14} />{' '}
+                      {lang === 'hi'
+                        ? `डिलीट करें (${selectedOrderIds.length})`
+                        : `Delete Selected (${selectedOrderIds.length})`}
                     </button>
+                    <span className="spacer" />
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -1184,6 +1200,17 @@ export default function App() {
                                     title={lang === 'hi' ? 'राइट-क्लिक करें सभी ऑप्शन के लिए' : 'Right-click for more options'}
                                   >
                                     <div className="row-flex" style={{ gap: 6 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedOrderIds.includes(o.id)}
+                                        onChange={(e) => {
+                                          setSelectedOrderIds((prev) =>
+                                            e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
+                                          );
+                                        }}
+                                        aria-label={`Select order ${o.order_no}`}
+                                        style={{ width: 15, height: 15 }}
+                                      />
                                       <strong className="small tabular">#{o.order_no}</strong>
                                       {o.order_date && <span className="small muted">{o.order_date}</span>}
                                       <span className="spacer" />
@@ -2094,6 +2121,63 @@ export default function App() {
           onDelete={(ord) => handleDeleteOrders([ord.id], ord.order_no)}
           onBulkDelete={() => handleDeleteOrders(selectedOrderIds)}
         />
+      )}
+
+      {/* In-App Delete Confirmation Modal (replaces unreliable WebView2 window.confirm) */}
+      {deleteConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lang === 'hi' ? 'डिलीट कन्फ़र्म करें' : 'Confirm Delete'}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.52)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 140,
+            padding: 16,
+          }}
+          onClick={() => setDeleteConfirm(null)}
+        >
+          <div
+            className="card"
+            style={{ width: 'min(420px, 92vw)', borderColor: 'var(--danger-ink)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="row-flex mb-12" style={{ color: 'var(--danger-ink)' }}>
+              <Trash2 size={18} />
+              <strong style={{ fontSize: 16 }}>
+                {lang === 'hi' ? 'ऑर्डर डिलीट करें?' : 'Delete Order(s)?'}
+              </strong>
+            </div>
+            <p className="small muted" style={{ marginTop: 0 }}>
+              {lang === 'hi'
+                ? deleteConfirm.label
+                  ? `क्या आप वाकई ऑर्डर #${deleteConfirm.label} को हमेशा के लिए डिलीट करना चाहते हैं?`
+                  : `क्या आप वाकई चुने हुए सभी ${deleteConfirm.ids.length} ऑर्डर हमेशा के लिए डिलीट करना चाहते हैं?`
+                : deleteConfirm.label
+                  ? `Permanently delete order #${deleteConfirm.label}? This action cannot be undone.`
+                  : `Permanently delete all ${deleteConfirm.ids.length} selected order(s)? This action cannot be undone.`}
+            </p>
+            <div className="row-flex" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={() => setDeleteConfirm(null)}>
+                {lang === 'hi' ? 'रद्द करें' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ fontWeight: 700, borderColor: 'var(--danger-ink)' }}
+                onClick={executeDeleteOrders}
+              >
+                <Trash2 size={14} />{' '}
+                {lang === 'hi'
+                  ? `हाँ, डिलीट करें (${deleteConfirm.ids.length})`
+                  : `Yes, Delete (${deleteConfirm.ids.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* QR Sticker Preview Modal */}
