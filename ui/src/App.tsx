@@ -29,6 +29,8 @@ import {
   Trash2,
   ChevronDown,
   ChevronRight,
+  MoreVertical,
+  FolderSearch,
 } from 'lucide-react';
 import { STRINGS, type Lang } from './i18n/strings';
 import { api, DEMO_CUT_PLAN, DEMO_INVENTORY, DEMO_ORDERS, DEMO_REMNANTS, isTauri, pickOpenFile, pickSaveFile } from './lib/api';
@@ -112,6 +114,22 @@ function getStageGroup(stage: string): Exclude<StageGroup, 'ALL'> {
   return 'PENDING';
 }
 
+function formatOrderDate(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '-';
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const n = Math.floor(parseFloat(s));
+    if (n >= 30000 && n <= 70000) {
+      const ms = Date.UTC(1899, 11, 30) + n * 86400000;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toISOString().slice(0, 10);
+      }
+    }
+  }
+  return s;
+}
+
 export default function App() {
   const [route, setRoute] = useState<Route>('dashboard');
   const [collapsed, setCollapsed] = useState(false);
@@ -175,6 +193,7 @@ export default function App() {
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; order: Order } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ ids: number[]; label?: string } | null>(null);
   const [updatingBusy, setUpdatingBusy] = useState(false);
+  const [autoFillBusy, setAutoFillBusy] = useState(false);
 
   // Recovery legacy migration path
   const [legacyPath, setLegacyPath] = useState('');
@@ -551,6 +570,32 @@ export default function App() {
       setOrders((prev) => [{ ...ord, id: Date.now(), order_no: newNo, stage: 'PENDING AT CUTTING' }, ...prev]);
     }
     notify(`Duplicated → #${newNo}`);
+  };
+
+  const handleAutoFillSizes = async (onlyOrderId?: number) => {
+    if (!isTauri()) {
+      notify('Auto-Fill Sizes runs inside GlassPulse.exe (scans Documents, Downloads, Vault & Auto-Capture)');
+      return;
+    }
+    setAutoFillBusy(true);
+    notify(
+      lang === 'hi'
+        ? 'Documents, Downloads, Vault और Auto-Capture से PDF स्कैन हो रहे हैं…'
+        : 'Scanning Documents, Downloads, Vault & Auto-Capture for PDF sizes…'
+    );
+    try {
+      const res = await api.autoFillSizesFromPdfs(onlyOrderId ?? null);
+      await reloadAll();
+      notify(
+        lang === 'hi'
+          ? `${res.folders_scanned} फ़ोल्डर, ${res.pdfs_scanned} PDF जाँचे — ${res.orders_filled} ऑर्डर में ${res.total_pieces_added} साइज़ भरे गए!`
+          : `Scanned ${res.folders_scanned} folders / ${res.pdfs_scanned} PDFs — filled ${res.orders_filled} order(s) with ${res.total_pieces_added} piece size(s)!`
+      );
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setAutoFillBusy(false);
+    }
   };
 
   // Actions
@@ -985,13 +1030,34 @@ export default function App() {
             return (
             <>
               <div className="page-header">
-                <div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
                   <h1 className="page-title">{t('navOrders')}</h1>
-                  <p className="page-subtitle">
-                    {filteredOrders.length} {lang === 'hi' ? 'ऑर्डर' : 'orders'} · {lang === 'hi' ? 'कटिंग के बाद के सभी 14 स्टेज सुरक्षित हैं' : 'All 14 post-cut production stages preserved'}
-                  </p>
+                  <span className="small muted">
+                    {filteredOrders.length} {lang === 'hi' ? 'ऑर्डर' : 'orders'} ·{' '}
+                    {lang === 'hi' ? 'सभी 14 स्टेज · राइट-क्लिक / ⋮ सभी ऑप्शन' : 'All 14 stages · Right-click / ⋮ for actions'}
+                  </span>
                 </div>
-                <div className="row-flex">
+                <div className="row-flex" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={autoFillBusy}
+                    onClick={() => handleAutoFillSizes()}
+                    title={lang === 'hi' ? 'Documents, Downloads, Vault व Auto-Capture से PDF साइज़ खोजकर भरें' : 'Scan Documents, Downloads, Vault & Auto-Capture to fill missing sizes'}
+                  >
+                    <FolderSearch size={14} />
+                    {autoFillBusy
+                      ? lang === 'hi' ? 'स्कैन हो रहा है…' : 'Scanning…'
+                      : lang === 'hi' ? 'Auto-Fill Sizes' : 'Auto-Fill Sizes'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => setShowNewOrder(true)}
+                  >
+                    <Plus size={14} />
+                    {lang === 'hi' ? 'नया ऑर्डर' : 'New Order'}
+                  </button>
                   <button type="button" className={`btn btn-sm ${orderView === 'table' ? 'btn-primary' : ''}`} onClick={() => setOrderView('table')}>
                     {t('tableView')}
                   </button>
@@ -1212,7 +1278,7 @@ export default function App() {
                                         style={{ width: 15, height: 15 }}
                                       />
                                       <strong className="small tabular">#{o.order_no}</strong>
-                                      {o.order_date && <span className="small muted">{o.order_date}</span>}
+                                      {o.order_date && <span className="small muted">{formatOrderDate(o.order_date)}</span>}
                                       <span className="spacer" />
                                       {o.priority !== 'NORMAL' && (
                                         <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
@@ -1322,10 +1388,10 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="table-wrap" role="region" aria-label="Orders table" tabIndex={0}>
-                        <table className="gp-table" style={{ minWidth: 960 }}>
+                        <table className="gp-table compact" style={{ minWidth: 920 }}>
                           <thead>
                             <tr>
-                              <th scope="col" style={{ width: 38 }}>
+                              <th scope="col" style={{ width: 30, textAlign: 'center' }}>
                                 <input
                                   type="checkbox"
                                   checked={allVisibleSelected}
@@ -1337,114 +1403,158 @@ export default function App() {
                                     }
                                   }}
                                   aria-label="Select all visible orders"
+                                  style={{ width: 13, height: 13, margin: 0, verticalAlign: 'middle' }}
                                 />
                               </th>
-                              <th scope="col" aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                              <th scope="col" style={{ width: 98 }} aria-sort={sortCol === 'order_no' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                                 <button type="button" onClick={() => toggleSort('order_no')}>
-                                  Order # / Date <ArrowUpDown size={12} aria-hidden="true" />
+                                  Order # <ArrowUpDown size={11} aria-hidden="true" />
                                 </button>
                               </th>
-                              <th scope="col" aria-sort={sortCol === 'customer_name' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                              <th scope="col" style={{ width: 84 }}>
+                                {lang === 'hi' ? 'दिनांक' : 'Date'}
+                              </th>
+                              <th scope="col" style={{ maxWidth: 190 }} aria-sort={sortCol === 'customer_name' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                                 <button type="button" onClick={() => toggleSort('customer_name')}>
-                                  {lang === 'hi' ? 'पार्टी नाम' : 'Party'} <ArrowUpDown size={12} aria-hidden="true" />
+                                  {lang === 'hi' ? 'पार्टी' : 'Party'} <ArrowUpDown size={11} aria-hidden="true" />
                                 </button>
                               </th>
-                              <th scope="col">{lang === 'hi' ? 'ग्लास नाम व विवरण' : 'Glass Name & Specs'}</th>
-                              <th scope="col" className="num">{lang === 'hi' ? 'साइज़' : 'Sizes'}</th>
-                              <th scope="col" className="num" aria-sort={sortCol === 'qty' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                              <th scope="col" style={{ maxWidth: 200 }}>
+                                {lang === 'hi' ? 'ग्लास नाम' : 'Glass Name'}
+                              </th>
+                              <th scope="col" style={{ width: 88 }}>
+                                Thk / Pol
+                              </th>
+                              <th scope="col" className="num" style={{ width: 58 }}>
+                                {lang === 'hi' ? 'साइज़' : 'Sizes'}
+                              </th>
+                              <th scope="col" className="num" style={{ width: 48 }} aria-sort={sortCol === 'qty' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                                 <button type="button" onClick={() => toggleSort('qty')}>Qty</button>
                               </th>
-                              <th scope="col" className="num" aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
+                              <th scope="col" className="num" style={{ width: 66 }} aria-sort={sortCol === 'sqft' ? (sortAsc ? 'ascending' : 'descending') : undefined}>
                                 <button type="button" onClick={() => toggleSort('sqft')}>Sq.Ft</button>
                               </th>
-                              <th scope="col" className="num">H / CO</th>
-                              <th scope="col">{t('moveStage')}</th>
-                              <th scope="col" className="sticky-actions">Actions</th>
+                              <th scope="col" className="num" style={{ width: 56 }}>H/CO</th>
+                              <th scope="col" style={{ width: 158 }}>{t('moveStage')}</th>
+                              <th scope="col" style={{ width: 32, textAlign: 'center' }} aria-label="Menu">⋮</th>
                             </tr>
                           </thead>
                           <tbody>
                             {filteredOrders.length === 0 ? (
                               <tr>
-                                <td colSpan={10} className="small muted" style={{ textAlign: 'center', padding: 24 }}>
+                                <td colSpan={12} className="small muted" style={{ textAlign: 'center', padding: 20 }}>
                                   {lang === 'hi' ? 'इस स्टेज में कोई ऑर्डर नहीं है।' : 'No orders in this stage.'}
                                 </td>
                               </tr>
                             ) : (
                               filteredOrders.map((o) => {
                                 const isOpen = expandedOrderIds.includes(o.id);
+                                const isSel = selectedOrderIds.includes(o.id);
                                 const oHoles = (o.pieces || []).reduce((h, p) => h + (p.holes || 0), 0);
                                 const oCo = (o.pieces || []).reduce((c, p) => c + (p.cutouts || 0), 0);
                                 const sizeCount = o.pieces?.length || 0;
+                                const dispDate = formatOrderDate(o.order_date);
+                                const rowTitle = [
+                                  `#${o.order_no}`,
+                                  o.customer_name,
+                                  o.glass_name,
+                                  o.source ? `Source: ${o.source}` : '',
+                                  o.farma_alert ? `Alert: ${o.farma_alert}` : '',
+                                  o.remarks ? `Remark: ${o.remarks}` : '',
+                                  lang === 'hi' ? 'राइट-क्लिक / ⋮ सभी ऑप्शन के लिए' : 'Right-click / ⋮ for all actions',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ');
                                 return (
                                   <React.Fragment key={o.id}>
                                     <tr
+                                      className={isSel ? 'selected-row' : undefined}
                                       onContextMenu={(e) => {
                                         e.preventDefault();
                                         setCtxMenu({ x: e.clientX, y: e.clientY, order: o });
                                       }}
-                                      title={lang === 'hi' ? 'राइट-क्लिक करें सभी ऑप्शन के लिए' : 'Right-click for more options'}
+                                      title={rowTitle}
                                     >
-                                      <td>
+                                      <td style={{ textAlign: 'center' }}>
                                         <input
                                           type="checkbox"
-                                          checked={selectedOrderIds.includes(o.id)}
+                                          checked={isSel}
                                           onChange={(e) => {
                                             setSelectedOrderIds((prev) =>
                                               e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
                                             );
                                           }}
                                           aria-label={`Select order ${o.order_no}`}
+                                          style={{ width: 13, height: 13, margin: 0, verticalAlign: 'middle' }}
                                         />
                                       </td>
-                                      <td className="tabular">
-                                        <div className="row-flex" style={{ gap: 5 }}>
-                                          <strong>#{o.order_no}</strong>
-                                          {o.priority !== 'NORMAL' && (
-                                            <span className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}>
-                                              {o.priority}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <div className="small muted">{o.order_date || '-'}</div>
+                                      <td className="tabular trunc" style={{ maxWidth: 112 }}>
+                                        <strong>#{o.order_no}</strong>
+                                        {o.priority !== 'NORMAL' && (
+                                          <span
+                                            className={`badge ${o.priority === 'REMAKE' ? 'badge-danger' : 'badge-warn'}`}
+                                            style={{ fontSize: 9, padding: '0 4px', marginLeft: 4, lineHeight: 1.35 }}
+                                          >
+                                            {o.priority === 'REMAKE' ? 'RM' : 'URG'}
+                                          </span>
+                                        )}
                                       </td>
-                                      <td>
-                                        <strong>{o.customer_name}</strong>
-                                        {o.source && <div className="small muted">{o.source}</div>}
+                                      <td className="tabular muted" style={{ fontSize: 11.2 }}>
+                                        {dispDate}
                                       </td>
-                                      <td style={{ minWidth: 230 }}>
-                                        <div style={{ fontWeight: 600 }}>{o.glass_name}</div>
-                                        <div className="row-flex" style={{ gap: 5, marginTop: 3 }}>
-                                          <span className="badge" style={{ fontSize: 10.5 }}>{o.thickness_mm}mm</span>
-                                          {o.polish && <span className="badge" style={{ fontSize: 10.5 }}>{o.polish}</span>}
-                                          {o.farma_alert && <span className="badge badge-danger" style={{ fontSize: 10.5 }}>{o.farma_alert}</span>}
-                                        </div>
-                                        {o.remarks && <div className="small muted" style={{ marginTop: 2 }}>{o.remarks}</div>}
+                                      <td className="trunc" style={{ maxWidth: 185, fontWeight: 600 }} title={`${o.customer_name}${o.source ? ` (${o.source})` : ''}`}>
+                                        {o.customer_name}
+                                      </td>
+                                      <td className="trunc" style={{ maxWidth: 205, fontWeight: 600, color: 'var(--accent)' }} title={`${o.glass_name}${o.remarks ? ` · ${o.remarks}` : ''}`}>
+                                        {o.farma_alert && (
+                                          <span className="badge badge-danger" style={{ fontSize: 9, padding: '0 4px', marginRight: 4, lineHeight: 1.3 }}>
+                                            !
+                                          </span>
+                                        )}
+                                        {o.glass_name}
+                                      </td>
+                                      <td className="tabular muted" style={{ fontSize: 11 }}>
+                                        {o.thickness_mm}mm{o.polish ? ` · ${o.polish}` : ''}
                                       </td>
                                       <td className="num">
                                         {sizeCount > 0 ? (
                                           <button
                                             type="button"
                                             className={`btn btn-sm ${isOpen ? 'btn-primary' : ''}`}
-                                            style={{ height: 28, padding: '0 8px' }}
+                                            style={{ height: 20, padding: '0 6px', fontSize: 10.8, borderRadius: 5 }}
                                             onClick={() => toggleExpand(o.id)}
-                                            title={lang === 'hi' ? 'सभी पीस साइज़ देखें' : 'Expand piece sizes'}
+                                            title={lang === 'hi' ? 'पीस साइज़ देखें' : 'Expand piece sizes'}
                                           >
-                                            {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                                            {sizeCount} {lang === 'hi' ? 'साइज़' : 'sizes'}
+                                            {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                                            {sizeCount}
                                           </button>
                                         ) : (
-                                          <span className="small muted">0 sizes</span>
+                                          <button
+                                            type="button"
+                                            style={{
+                                              background: 'transparent',
+                                              border: 0,
+                                              padding: '0 4px',
+                                              cursor: 'pointer',
+                                              color: 'var(--text-soft)',
+                                              fontSize: 11,
+                                            }}
+                                            onClick={() => handleAutoFillSizes(o.id)}
+                                            title={lang === 'hi' ? 'क्लिक करें PDF से साइज़ खोजने के लिए' : 'Click to auto-find sizes from PDFs'}
+                                          >
+                                            0
+                                          </button>
                                         )}
                                       </td>
                                       <td className="num"><strong>{o.qty}</strong></td>
                                       <td className="num"><strong>{o.sqft.toFixed(2)}</strong></td>
-                                      <td className="num tabular small">
-                                        {oHoles > 0 || oCo > 0 ? `${oHoles}H / ${oCo}CO` : '-'}
+                                      <td className="num tabular" style={{ fontSize: 10.8, color: oHoles > 0 || oCo > 0 ? 'var(--text)' : 'var(--text-soft)' }}>
+                                        {oHoles > 0 || oCo > 0 ? `${oHoles}/${oCo}` : '-'}
                                       </td>
                                       <td>
                                         <select
                                           className="select"
-                                          style={{ height: 30, fontSize: 12, minWidth: 168 }}
+                                          style={{ height: 22, padding: '0 4px', fontSize: 10.8, width: 152, borderRadius: 5 }}
                                           value={o.stage}
                                           onChange={(e) => handleMoveStage([o.id], e.target.value)}
                                           aria-label={`Stage for order ${o.order_no}`}
@@ -1463,39 +1573,27 @@ export default function App() {
                                           </optgroup>
                                         </select>
                                       </td>
-                                      <td className="sticky-actions">
-                                        <div className="row-flex" style={{ gap: 5, flexWrap: 'nowrap' }}>
-                                          <button
-                                            type="button"
-                                            className="btn btn-sm"
-                                            onClick={() => setEditingOrder(o)}
-                                            title={lang === 'hi' ? 'एडिट / मॉडिफाई' : 'Edit / Modify'}
-                                            aria-label={`Edit order ${o.order_no}`}
-                                          >
-                                            <Pencil size={13} />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="btn btn-sm btn-danger"
-                                            onClick={() => handleDeleteOrders([o.id], o.order_no)}
-                                            title={lang === 'hi' ? 'डिलीट करें' : 'Delete Order'}
-                                            aria-label={`Delete order ${o.order_no}`}
-                                          >
-                                            <Trash2 size={13} />
-                                          </button>
-                                          <button type="button" className="btn btn-sm" onClick={() => handleLogBreakage(o)} title={t('logBreakage')}>
-                                            <AlertTriangle size={13} />
-                                          </button>
-                                          <button type="button" className="btn btn-sm" onClick={() => handleWhatsappCopy(o)} title={t('whatsappCopy')}>
-                                            <Copy size={13} />
-                                          </button>
-                                        </div>
+                                      <td style={{ textAlign: 'center', padding: '2px 3px' }}>
+                                        <button
+                                          type="button"
+                                          className="row-menu-btn"
+                                          onMouseDown={(e) => e.stopPropagation()}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                                            setCtxMenu({ x: rect.right - 270, y: rect.bottom + 2, order: o });
+                                          }}
+                                          title={lang === 'hi' ? 'सभी ऑप्शन (Edit, Delete, Auto-Fill...)' : 'All actions (Edit, Delete, Auto-Fill...)'}
+                                          aria-label={`Actions for order ${o.order_no}`}
+                                        >
+                                          <MoreVertical size={14} />
+                                        </button>
                                       </td>
                                     </tr>
                                     {isOpen && sizeCount > 0 && (
                                       <tr>
-                                        <td colSpan={10} style={{ padding: 12, background: 'var(--surface-subtle)' }}>
-                                          <div className="row-flex mb-12">
+                                        <td colSpan={12} style={{ padding: '8px 12px', background: 'var(--surface-subtle)', whiteSpace: 'normal' }}>
+                                          <div className="row-flex mb-12" style={{ marginBottom: 6 }}>
                                             <strong className="small">
                                               #{o.order_no} — {o.glass_name} ({sizeCount} {lang === 'hi' ? 'साइज़' : 'sizes'}, {o.qty} pcs, {o.sqft.toFixed(2)} sq.ft)
                                             </strong>
@@ -1503,16 +1601,17 @@ export default function App() {
                                             <button
                                               type="button"
                                               className="btn btn-sm"
+                                              style={{ height: 24, fontSize: 11 }}
                                               onClick={() => setEditingOrder(o)}
                                             >
-                                              <Pencil size={12} /> {lang === 'hi' ? 'पीस एडिट करें' : 'Edit Pieces'}
+                                              <Pencil size={11} /> {lang === 'hi' ? 'पीस एडिट करें' : 'Edit Pieces'}
                                             </button>
                                           </div>
                                           <div className="sub-table-wrap">
                                             <table className="gp-subtable">
                                               <thead>
                                                 <tr>
-                                                  <th style={{ width: 48 }}>Sr</th>
+                                                  <th style={{ width: 44 }}>Sr</th>
                                                   <th className="num">Width (mm)</th>
                                                   <th className="num">Height (mm)</th>
                                                   <th className="num">Inch (W × H)</th>
@@ -1538,7 +1637,7 @@ export default function App() {
                                                     <td className="num">{p.holes || 0}</td>
                                                     <td className="num">{p.cutouts || 0}</td>
                                                     <td className="small">{p.remarks || '-'}</td>
-                                                    <td><span className="badge" style={{ fontSize: 10.5 }}>{p.stage}</span></td>
+                                                    <td><span className="badge" style={{ fontSize: 10 }}>{p.stage}</span></td>
                                                   </tr>
                                                 ))}
                                               </tbody>
@@ -1565,13 +1664,13 @@ export default function App() {
                           </tbody>
                           <tfoot>
                             <tr>
-                              <td colSpan={4}>
+                              <td colSpan={6}>
                                 {lang === 'hi' ? 'कुल योग' : 'GRAND TOTAL'}: {filteredOrders.length} orders · {uniqueGlasses} glass types
                               </td>
-                              <td className="num">{totalSizes} sizes</td>
-                              <td className="num">{totalPcs} pcs</td>
-                              <td className="num">{totalSqft.toFixed(2)} sf</td>
-                              <td className="num">{totalHoles}H / {totalCo}CO</td>
+                              <td className="num">{totalSizes}</td>
+                              <td className="num">{totalPcs}</td>
+                              <td className="num">{totalSqft.toFixed(2)}</td>
+                              <td className="num">{totalHoles}/{totalCo}</td>
                               <td colSpan={2}></td>
                             </tr>
                           </tfoot>
@@ -2035,11 +2134,13 @@ export default function App() {
         </main>
       </div>
 
-      {/* Scoped Liquid Glass Floating Action Button */}
-      <button type="button" className="fab" onClick={() => setShowNewOrder(true)}>
-        <Plus size={18} />
-        <span>{t('quickAdd').replace('+ ', '')}</span>
-      </button>
+      {/* Scoped Liquid Glass Floating Action Button (hidden on Orders table to prevent row overlap) */}
+      {route !== 'orders' && (
+        <button type="button" className="fab" onClick={() => setShowNewOrder(true)}>
+          <Plus size={18} />
+          <span>{t('quickAdd').replace('+ ', '')}</span>
+        </button>
+      )}
 
       {/* Quick Order Modal */}
       {showNewOrder && (
@@ -2118,6 +2219,7 @@ export default function App() {
             if (!isTauri()) return notify('Open GlassPulse.exe to open linked PDF');
             api.openPathInOs(ord.pdf_path).catch((e) => notify(String(e)));
           }}
+          onAutoFillSizes={(ord) => handleAutoFillSizes(ord.id)}
           onDelete={(ord) => handleDeleteOrders([ord.id], ord.order_no)}
           onBulkDelete={() => handleDeleteOrders(selectedOrderIds)}
         />

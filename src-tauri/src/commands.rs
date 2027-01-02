@@ -1190,3 +1190,340 @@ pub fn run_auto_capture_now(
 ) -> Result<AutoCaptureResult, String> {
     run_auto_capture_pass(&state, auto_feed_override)
 }
+
+#[derive(Serialize)]
+pub struct AutoFillSizesResult {
+    pub folders_scanned: usize,
+    pub pdfs_scanned: usize,
+    pub orders_checked: usize,
+    pub orders_filled: usize,
+    pub total_pieces_added: usize,
+    pub details: Vec<String>,
+}
+
+fn collect_pdfs_recursive(dir: &std::path::Path, depth: u32, max_depth: u32, out: &mut Vec<PathBuf>, cap: usize) {
+    if out.len() >= cap || depth > max_depth || !dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        if out.len() >= cap {
+            break;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            let nm = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            if matches!(nm.as_str(), "node_modules" | ".git" | "target" | "windows" | "appdata") {
+                continue;
+            }
+            collect_pdfs_recursive(&p, depth + 1, max_depth, out, cap);
+        } else if p.is_file() {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if ext == "pdf" {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn normalize_ord_key(s: &str) -> String {
+    let up = s.trim().to_uppercase();
+    let stripped = up
+        .trim_start_matches("SPI")
+        .trim_start_matches("ORD")
+        .trim_start_matches("JC")
+        .trim_start_matches(&['-', '#', ' ', '/'][..]);
+    let digits: String = stripped.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if digits.chars().all(|c| c.is_ascii_digit()) {
+        let trimmed = digits.trim_start_matches('0');
+        if trimmed.is_empty() { "0".into() } else { trimmed.to_string() }
+    } else {
+        digits
+    }
+}
+
+fn party_token_overlap(a: &str, b: &str) -> f64 {
+    let clean = |s: &str| -> std::collections::BTreeSet<String> {
+        s.to_uppercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .filter(|t| t.len() >= 2 && !matches!(*t, "MS" | "PVT" | "LTD" | "THE" | "AND" | "CO"))
+            .map(|t| t.to_string())
+            .collect()
+    };
+    let sa = clean(a);
+    let sb = clean(b);
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let common = sa.intersection(&sb).count() as f64;
+    let denom = sa.len().min(sb.len()) as f64;
+    common / denom
+}
+
+/// Scans `Documents`, `Downloads`, `pdf_vault_backups`, `print_capture`, `cfg.pdf_vault_dir`,
+/// and `cfg.watch_folders` (plus already-indexed `pdf_vault` rows) to auto-fill exact piece sizes
+/// for orders that currently show `0 sizes`.
+#[tauri::command]
+pub fn auto_fill_sizes_from_pdfs(
+    state: State<'_, AppState>,
+    only_order_id: Option<i64>,
+) -> Result<AutoFillSizesResult, String> {
+    let cfg = state.cfg.lock().map_err(map_err)?.clone();
+    let backup_root = state.data_dir.join("pdf_vault_backups");
+    let print_capture = state.data_dir.join("print_capture");
+    let _ = std::fs::create_dir_all(&backup_root);
+    let _ = std::fs::create_dir_all(&print_capture);
+
+    let mut folders: Vec<PathBuf> = vec![backup_root.clone(), print_capture];
+    if !cfg.pdf_vault_dir.trim().is_empty() {
+        folders.push(PathBuf::from(cfg.pdf_vault_dir.trim()));
+    }
+    for f in &cfg.watch_folders {
+        if !f.trim().is_empty() {
+            folders.push(PathBuf::from(f.trim()));
+        }
+    }
+    // Add OS user Documents & Downloads folders automatically
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    if !home.is_empty() {
+        let hp = PathBuf::from(&home);
+        folders.push(hp.join("Documents"));
+        folders.push(hp.join("Downloads"));
+    }
+
+    // Deduplicate existing folders
+    let mut uniq_folders: Vec<PathBuf> = Vec::new();
+    for f in folders {
+        if f.exists() && f.is_dir() && !uniq_folders.iter().any(|x| x == &f) {
+            uniq_folders.push(f);
+        }
+    }
+
+    let mut pdf_paths: Vec<PathBuf> = Vec::new();
+    for f in &uniq_folders {
+        collect_pdfs_recursive(f, 0, 3, &mut pdf_paths, 260);
+    }
+
+    let inv = state.db.lock().map_err(map_err)?.list_inventory().map_err(map_err)?;
+    let mut pdfs_scanned = 0usize;
+    let mut seen_shas: HashSet<String> = HashSet::new();
+
+    // Step 1: Parse and index any new PDFs from disk into pdf_vault (with permanent backup copy)
+    for p in &pdf_paths {
+        let Ok(sha) = file_sha256(p) else {
+            continue;
+        };
+        if !seen_shas.insert(sha.clone()) {
+            continue;
+        }
+        pdfs_scanned += 1;
+
+        let already_in_vault = state
+            .db
+            .lock()
+            .map_err(map_err)?
+            .has_pdf_vault_sha(&sha)
+            .unwrap_or(false);
+        if already_in_vault {
+            continue;
+        }
+        let ignored = state
+            .ignored_capture_shas
+            .lock()
+            .map_err(map_err)?
+            .contains(&sha);
+        if ignored {
+            continue;
+        }
+
+        let doc = match parse_pdf_file_smart(
+            p,
+            false,
+            &cfg.always_cut_here_keywords,
+            &cfg.self_cut_exclusions,
+            cfg.apply_exclusions_to_all_firms,
+            &inv,
+        ) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        if doc.sections.is_empty()
+            || matches!(doc.doc_type.as_str(), "BLOCKED_PI" | "APP_GENERATED" | "IMAGE_PDF")
+        {
+            if let Ok(mut set) = state.ignored_capture_shas.lock() {
+                set.insert(sha);
+            }
+            continue;
+        }
+
+        let backup_path = backup_pdf_to_vault_dir(p, &backup_root, &doc.order_no, &doc.customer_name, &sha)
+            .map(|bp| bp.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string_lossy().into_owned());
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("order.pdf");
+        let pieces_count: i64 = doc.sections.iter().map(|s| s.pieces.len() as i64).sum();
+        let sections_json = serde_json::to_string(&doc.sections).unwrap_or_else(|_| "[]".into());
+        let _ = state.db.lock().map_err(map_err)?.upsert_pdf_vault(
+            &sha,
+            &backup_path,
+            fname,
+            &doc.order_no,
+            &doc.customer_name,
+            &doc.order_date,
+            &doc.firm,
+            &doc.doc_type,
+            &doc.glass_summary,
+            doc.total_qty as i64,
+            doc.total_sqft,
+            pieces_count,
+            pieces_count > 0,
+            &sections_json,
+            "Auto-Fill Folder Scan",
+            false,
+        );
+    }
+
+    // Step 2: Load all vaulted PDFs & target orders needing sizes
+    let vault_items = state.db.lock().map_err(map_err)?.list_pdf_vault("", 500).map_err(map_err)?;
+    let all_orders = state.db.lock().map_err(map_err)?.list_orders(true, true).map_err(map_err)?;
+    let targets: Vec<Order> = all_orders
+        .into_iter()
+        .filter(|o| match only_order_id {
+            Some(id) => o.id == id,
+            None => o.pieces.is_empty(),
+        })
+        .collect();
+
+    let mut orders_filled = 0usize;
+    let mut total_pieces_added = 0usize;
+    let mut details: Vec<String> = Vec::new();
+
+    for ord in &targets {
+        let ord_key = normalize_ord_key(&ord.order_no);
+        let mut best: Option<(i32, &PdfVaultItem, glasspulse_core::parser::ParsedGlassSection)> = None;
+
+        for v in &vault_items {
+            if !v.has_sizes || v.sections_json.is_empty() {
+                continue;
+            }
+            let v_key = normalize_ord_key(&v.order_no);
+            let ord_match = !ord_key.is_empty() && !v_key.is_empty() && ord_key == v_key;
+            let party_sim = party_token_overlap(&ord.customer_name, &v.customer_name);
+
+            if !ord_match && party_sim < 0.65 {
+                continue;
+            }
+
+            let Ok(secs) = serde_json::from_str::<Vec<glasspulse_core::parser::ParsedGlassSection>>(
+                &v.sections_json,
+            ) else {
+                continue;
+            };
+            for sec in secs {
+                if sec.pieces.is_empty() {
+                    continue;
+                }
+                let (strict_ok, strict_score) = glasspulse_core::catalog::glasses_strictly_compatible(
+                    &ord.glass_name,
+                    ord.thickness_mm,
+                    &sec.glass_name,
+                    sec.thickness_mm,
+                );
+                let qty_close = ord.qty > 0 && (ord.qty - sec.total_qty as i64).abs() <= 1;
+                let sqft_close = ord.sqft > 0.0
+                    && ((ord.sqft - sec.total_sqft).abs() / ord.sqft.max(1.0)) <= 0.15;
+
+                let mut score = 0i32;
+                if ord_match {
+                    score += 100;
+                }
+                if party_sim >= 0.65 {
+                    score += (party_sim * 40.0) as i32;
+                }
+                if strict_ok {
+                    score += strict_score as i32;
+                } else if ord.thickness_mm > 0.0
+                    && sec.thickness_mm > 0.0
+                    && (ord.thickness_mm - sec.thickness_mm).abs() <= 0.2
+                {
+                    score += 35;
+                }
+                if qty_close {
+                    score += 25;
+                }
+                if sqft_close {
+                    score += 25;
+                }
+
+                // Require strong confidence: either order_no match OR (party + glass/qty/sqft match)
+                let confident = (ord_match && (strict_ok || qty_close || sqft_close))
+                    || (party_sim >= 0.65 && strict_ok && (qty_close || sqft_close));
+                if !confident {
+                    continue;
+                }
+                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                    best = Some((score, v, sec));
+                }
+            }
+        }
+
+        if let Some((_sc, v, sec)) = best {
+            let pieces: Vec<NewPieceInput> = sec
+                .pieces
+                .iter()
+                .map(|p| NewPieceInput {
+                    sr: p.sr.clone(),
+                    height_mm: p.height_mm,
+                    width_mm: p.width_mm,
+                    qty: p.qty as i64,
+                    sqft: p.sqft,
+                    piece_type: "BL".into(),
+                    special: String::new(),
+                    polish: if p.polish.is_empty() {
+                        sec.polish.clone()
+                    } else {
+                        p.polish.clone()
+                    },
+                    bevel_mm: 0.0,
+                    holes: p.holes as i64,
+                    cutouts: p.cutouts as i64,
+                    frosting: false,
+                    toughening: false,
+                    remarks: p.remarks.clone(),
+                    needs_details: false,
+                })
+                .collect();
+            let added = state
+                .db
+                .lock()
+                .map_err(map_err)?
+                .attach_pieces_to_order(
+                    ord.id,
+                    &pieces,
+                    &v.file_path,
+                    &sec.polish,
+                    &sec.farma_alert,
+                    &format!("Auto-Fill Sizes from {}", v.file_name),
+                )
+                .map_err(map_err)?;
+            orders_filled += 1;
+            total_pieces_added += added;
+            details.push(format!("#{} ({}) ← {} (+{} sizes)", ord.order_no, ord.customer_name, v.file_name, added));
+        }
+    }
+
+    Ok(AutoFillSizesResult {
+        folders_scanned: uniq_folders.len(),
+        pdfs_scanned,
+        orders_checked: targets.len(),
+        orders_filled,
+        total_pieces_added,
+        details,
+    })
+}

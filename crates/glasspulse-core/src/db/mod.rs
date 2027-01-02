@@ -838,6 +838,94 @@ impl GlassPulseDb {
         Ok(())
     }
 
+    /// Attach parsed PDF piece size rows to an existing order (preserving its current stage!)
+    /// and link `pdf_path`. Logs the auto-enrichment in `edit_audit_logs`.
+    pub fn attach_pieces_to_order(
+        &mut self,
+        order_id: i64,
+        pieces: &[NewPieceInput],
+        pdf_path: &str,
+        polish_hint: &str,
+        farma_hint: &str,
+        source_label: &str,
+    ) -> Result<usize> {
+        if pieces.is_empty() {
+            return Ok(0);
+        }
+        let ts = now_iso();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (order_no, stage, old_polish, old_farma): (String, String, String, String) = tx
+            .query_row(
+                "SELECT order_no, stage, polish, farma_alert FROM orders WHERE id = ?1",
+                params![order_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        tx.execute("DELETE FROM order_pieces WHERE order_id = ?1", params![order_id])?;
+        let mut inserted = 0usize;
+        for (i, p) in pieces.iter().enumerate() {
+            let sr = if p.sr.trim().is_empty() {
+                (i + 1).to_string()
+            } else {
+                p.sr.trim().to_string()
+            };
+            let sf = if p.sqft > 0.0 {
+                round2(p.sqft)
+            } else {
+                round2(((p.height_mm * p.width_mm) / MM2_TO_SQFT_DIV) * p.qty.max(1) as f64)
+            };
+            tx.execute(
+                "INSERT INTO order_pieces(
+                    order_id, sr, height_mm, width_mm, qty, sqft, piece_type, special, polish,
+                    bevel_mm, holes, cutouts, frosting, toughening, remarks, stage, needs_details, updated_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                params![
+                    order_id,
+                    sr,
+                    p.height_mm,
+                    p.width_mm,
+                    p.qty.max(1),
+                    sf,
+                    if p.piece_type.is_empty() { "BL" } else { &p.piece_type },
+                    p.special,
+                    if p.polish.is_empty() { polish_hint } else { &p.polish },
+                    p.bevel_mm,
+                    p.holes,
+                    p.cutouts,
+                    if p.frosting { 1 } else { 0 },
+                    if p.toughening { 1 } else { 0 },
+                    p.remarks,
+                    stage,
+                    if p.needs_details { 1 } else { 0 },
+                    ts,
+                ],
+            )?;
+            inserted += 1;
+        }
+        let new_polish = if old_polish.trim().is_empty() && !polish_hint.trim().is_empty() {
+            polish_hint.trim().to_string()
+        } else {
+            old_polish
+        };
+        let new_farma = if old_farma.trim().is_empty() && !farma_hint.trim().is_empty() {
+            farma_hint.trim().to_string()
+        } else {
+            old_farma
+        };
+        tx.execute(
+            "UPDATE orders SET pdf_path = ?1, polish = ?2, farma_alert = ?3, updated_at = ?4 WHERE id = ?5",
+            params![pdf_path, new_polish, new_farma, ts, order_id],
+        )?;
+        tx.execute(
+            "INSERT INTO edit_audit_logs(changed_at, record_table, record_id, order_no, field_name, old_value, new_value, context)
+             VALUES(?1, 'order_pieces', ?2, ?3, 'sizes', '0', ?4, ?5)",
+            params![ts, order_id, order_no, inserted.to_string(), source_label],
+        )?;
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     // --------------------------------------------------------
     // BREAKAGE & 1-CLICK PRIORITY REMAKE QUEUE (PILLAR A.5)
     // --------------------------------------------------------

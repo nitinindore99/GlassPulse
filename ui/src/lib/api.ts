@@ -1,6 +1,7 @@
 import type {
   AppConfig,
   AutoCaptureResult,
+  AutoFillSizesResult,
   BackupInfo,
   CaptureDirsInfo,
   Customer,
@@ -144,6 +145,8 @@ export const api = {
   openPathInOs: (path: string) => call<void>('open_path_in_os', { path }),
   runAutoCaptureNow: (autoFeedOverride?: boolean | null) =>
     call<AutoCaptureResult>('run_auto_capture_now', { autoFeedOverride: autoFeedOverride ?? null }),
+  autoFillSizesFromPdfs: (onlyOrderId?: number | null) =>
+    call<AutoFillSizesResult>('auto_fill_sizes_from_pdfs', { onlyOrderId: onlyOrderId ?? null }),
   nextWoDocNo: () => call<string>('next_wo_doc_no'),
   listWorkOrders: (limit = 100) => call<WorkOrder[]>('list_work_orders', { limit }),
   createDispatchWorkOrder: (args: {

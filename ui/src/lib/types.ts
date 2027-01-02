@@ -433,3 +433,13 @@ export interface AutoCaptureResult {
   skipped_blocked: number;
   errors: string[];
 }
+
+export interface AutoFillSizesResult {
+  folders_scanned: number;
+  pdfs_scanned: number;
+  orders_checked: number;
+  orders_filled: number;
+  total_pieces_added: number;
+  details: string[];
+}
+

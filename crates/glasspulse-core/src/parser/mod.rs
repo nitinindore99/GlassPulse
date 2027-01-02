@@ -114,6 +114,17 @@ const NON_GLASS_MM_WORDS: &[&str] = &[
     "PIPE", "ROD", "CLIP", "FRAME",
 ];
 
+/// Convert Excel 1900-system serial date (e.g. `46385`) to ISO `YYYY-MM-DD` (`2026-12-29`).
+pub fn excel_serial_to_iso(serial: f64) -> Option<String> {
+    if !(20_000.0..=80_000.0).contains(&serial) {
+        return None;
+    }
+    let days = serial.floor() as i64;
+    let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+    let dt = epoch.checked_add_signed(chrono::Duration::days(days))?;
+    Some(dt.format("%Y-%m-%d").to_string())
+}
+
 fn cell_to_string(d: &Data) -> String {
     match d {
         Data::Empty => String::new(),
@@ -127,9 +138,25 @@ fn cell_to_string(d: &Data) -> String {
         }
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => b.to_string(),
-        Data::DateTime(dt) => dt.to_string(),
+        Data::DateTime(dt) => excel_serial_to_iso(dt.as_f64()).unwrap_or_else(|| dt.to_string()),
         Data::DateTimeIso(s) | Data::DurationIso(s) => s.trim().to_string(),
         Data::Error(_) => String::new(),
+    }
+}
+
+fn cell_to_date_string(d: &Data) -> String {
+    match d {
+        Data::Float(f) => excel_serial_to_iso(*f).unwrap_or_else(|| cell_to_string(d)),
+        Data::Int(i) => excel_serial_to_iso(*i as f64).unwrap_or_else(|| i.to_string()),
+        Data::DateTime(dt) => excel_serial_to_iso(dt.as_f64()).unwrap_or_else(|| dt.to_string()),
+        _ => {
+            let s = cell_to_string(d);
+            if let Ok(n) = s.parse::<f64>() {
+                excel_serial_to_iso(n).unwrap_or(s)
+            } else {
+                s
+            }
+        }
     }
 }
 
@@ -228,7 +255,13 @@ pub fn parse_excel_non_locking(path: &Path) -> Result<ParsedExcelWorkbook> {
                     && row_upper.iter().any(|h| h.contains("PARTY") || h.contains("CUSTOMER"))
                 {
                     for (ci, h) in row_upper.iter().enumerate() {
-                        if h.contains("ORDER") || h.contains("SPI") {
+                        if h.contains("DATE") || h.contains("SINCE") {
+                            col_map.insert("dt", ci);
+                        } else if (h.contains("ORDER") && !h.contains("STATUS") && !h.contains("STAGE"))
+                            || h == "SPI"
+                            || h.contains("ORD NO")
+                            || h.contains("ORD#")
+                        {
                             col_map.insert("ord", ci);
                         } else if h.contains("PARTY") || h.contains("CUSTOMER") {
                             col_map.insert("cust", ci);
@@ -240,8 +273,6 @@ pub fn parse_excel_non_locking(path: &Path) -> Result<ParsedExcelWorkbook> {
                             col_map.insert("sqft", ci);
                         } else if h.contains("STATUS") || h.contains("STAGE") {
                             col_map.insert("st", ci);
-                        } else if h.contains("DATE") || h.contains("SINCE") {
-                            col_map.insert("dt", ci);
                         } else if h.contains("NOTE") || h.contains("REMARK") {
                             col_map.insert("rem", ci);
                         }
@@ -285,7 +316,7 @@ pub fn parse_excel_non_locking(path: &Path) -> Result<ParsedExcelWorkbook> {
                 let qty = row.get(*col_map.get("qty").unwrap_or(&4)).map(cell_to_f64).unwrap_or(0.0).round() as i64;
                 let sqft = round2(row.get(*col_map.get("sqft").unwrap_or(&5)).map(cell_to_f64).unwrap_or(0.0));
                 let status = row.get(*col_map.get("st").unwrap_or(&6)).map(cell_to_string).unwrap_or_default();
-                let dt = row.get(*col_map.get("dt").unwrap_or(&7)).map(cell_to_string).unwrap_or_default();
+                let dt = row.get(*col_map.get("dt").unwrap_or(&7)).map(cell_to_date_string).unwrap_or_default();
                 let rem = row.get(*col_map.get("rem").unwrap_or(&8)).map(cell_to_string).unwrap_or_default();
 
                 orders.push(ExcelOrderRow {
@@ -903,5 +934,12 @@ mod tests {
         // Strict stock match: 6MM EXTRA CLEAR must NOT match plain 6MM CLEAR!
         assert_eq!(doc.sections[0].stock_matched_qty, 0);
         assert!(doc.sections[0].cut_here_default);
+    }
+
+    #[test]
+    fn excel_serial_converts_to_iso_date() {
+        assert_eq!(excel_serial_to_iso(46385.0).as_deref(), Some("2026-12-29"));
+        assert_eq!(excel_serial_to_iso(46023.0).as_deref(), Some("2026-01-01"));
+        assert_eq!(excel_serial_to_iso(123.0), None);
     }
 }

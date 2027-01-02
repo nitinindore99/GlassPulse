@@ -13,6 +13,7 @@ import {
   Layers,
   Flag,
   Sparkles,
+  FolderSearch,
 } from 'lucide-react';
 import type { Order } from '../lib/types';
 import type { Lang } from '../i18n/strings';
@@ -38,6 +39,7 @@ interface Props {
   onWhatsappCopy: (order: Order) => void;
   onShowQr: (order: Order) => void;
   onOpenPdf: (order: Order) => void;
+  onAutoFillSizes?: (order: Order) => void;
   onDelete: (order: Order) => void;
   onBulkDelete: () => void;
 }
@@ -62,6 +64,7 @@ export const OrderContextMenu: React.FC<Props> = ({
   onWhatsappCopy,
   onShowQr,
   onOpenPdf,
+  onAutoFillSizes,
   onDelete,
   onBulkDelete,
 }) => {
@@ -256,6 +259,21 @@ export const OrderContextMenu: React.FC<Props> = ({
           <QrCode size={13} />
           <span>QR Sticker</span>
         </button>
+        {onAutoFillSizes && (
+          <button
+            type="button"
+            className="ctx-item"
+            style={{ padding: '6px 8px', fontSize: 11.8, gridColumn: '1 / -1' }}
+            onClick={() => act(() => onAutoFillSizes(order))}
+          >
+            <FolderSearch size={13} />
+            <span>
+              {lang === 'hi'
+                ? 'PDF फ़ोल्डरों से साइज़ खोजें (Auto-Fill)'
+                : 'Find Sizes from PDFs (Auto-Fill)'}
+            </span>
+          </button>
+        )}
         {order.pdf_path && (
           <button type="button" className="ctx-item" style={{ padding: '6px 8px', fontSize: 11.8, gridColumn: '1 / -1' }} onClick={() => act(() => onOpenPdf(order))}>
             <ExternalLink size={13} />

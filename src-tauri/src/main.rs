@@ -138,6 +138,7 @@ fn main() {
             commands::get_capture_dirs,
             commands::open_path_in_os,
             commands::run_auto_capture_now,
+            commands::auto_fill_sizes_from_pdfs,
             commands::next_wo_doc_no,
             commands::list_work_orders,
             commands::create_dispatch_work_order,
